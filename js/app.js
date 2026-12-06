@@ -5,7 +5,7 @@ import { timing, blocks, occurrences, rulePlan, recentIds, labelDate, fromMin, t
 import { schemaSVG, mountEditor, schemaPNG } from './editor.js';
 import { hasAI, aiSession, aiExercise, testAI, DEFAULT_MODELS } from './ai.js';
 
-export const APP_VERSION = '1.2';
+export const APP_VERSION = '1.3';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -439,4 +439,8 @@ $('#ver').textContent = 'v' + APP_VERSION;
 history.replaceState({ view: 'exercices', p: {} }, '');
 render();
 st.initSupabase();
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+  reg.update();
+  // Nouvelle version installée : on recharge une fois pour l'afficher
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (!sessionStorage.getItem('sf-reloaded')) { sessionStorage.setItem('sf-reloaded', '1'); location.reload(); } });
+}).catch(() => { });
