@@ -3,9 +3,9 @@ import * as st from './store.js';
 import { db, put, remove, getEx, getSession, exercises, sessions, uid, keys, sync } from './store.js';
 import { timing, blocks, occurrences, rulePlan, recentIds, labelDate, fromMin, toMin, isoDate, slotDur, normalizeExercise } from './logic.js';
 import { schemaSVG, mountEditor, schemaPNG } from './editor.js';
-import { hasAI, aiSession, aiExercise, testAI, DEFAULT_MODELS } from './ai.js';
+import { hasAI, aiSession, aiExercise, aiConvert, aiRefine, testAI, DEFAULT_MODELS } from './ai.js';
 
-export const APP_VERSION = '1.3';
+export const APP_VERSION = '1.4';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -14,10 +14,11 @@ const ECH_TYPES = ['Activation', 'Relais sans ballon', 'Relais avec ballon', 'Lu
 const AT_TYPES = ['Technique', 'Ludique'];
 const MAT = ['Plots', 'Chasubles', 'Petits buts', 'Piquets', 'Cerceaux', 'Ballons'];
 const LIM = { eff: [4, 80, 1], educ: [1, 12, 1], at: [1, 6, 1], duree: [30, 150, 5], wd: [5, 25, 1], trans: [0, 10, 1], dat: [0, 25, 1], matchMin: [5, 30, 1], exduree: [3, 30, 1] };
-const TITLES = { exercices: 'Exercices', exercice: 'Fiche exercice', exedit: 'Exercice', exia: 'Créer avec l\'IA', import: 'Importer', seances: 'Séances', demande: 'Nouvelle séance', proposition: 'Proposition', seance: 'Séance', terrain: 'Mode terrain', reglages: 'Réglages' };
+const TITLES = { exercices: 'Exercices', exercice: 'Fiche exercice', exedit: 'Exercice', exia: 'Assistant IA', import: 'Importer', seances: 'Séances', demande: 'Nouvelle séance', proposition: 'Proposition', seance: 'Séance', terrain: 'Mode terrain', reglages: 'Réglages' };
 const TABS = ['exercices', 'seances', 'reglages'];
 
-const S = { view: 'exercices', p: {}, tab: 'exercices', q: '', filter: 'Tous', draft: null, exDraft: null, busy: '' };
+const iaInit = (mode = 'decrire') => ({ mode, ex: null, chat: [], img: null, txt: '', busy: false });
+const S = { view: 'exercices', p: {}, tab: 'exercices', q: '', filter: 'Tous', draft: null, exDraft: null, busy: '', ia: iaInit() };
 const themes = () => [...new Set([...BASE_THEMES, ...exercises().map(e => e.theme).filter(Boolean)])];
 const toValidate = () => exercises().filter(e => e.statut === 'a_valider');
 
@@ -62,9 +63,10 @@ V.exercices = () => {
     && (!q || (e.nom + ' ' + e.theme + ' ' + e.type + ' ' + e.cons).toLowerCase().includes(q))).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
   return `<div class="row" style="gap:8px;margin-bottom:10px"><input type="search" id="q" class="sp" placeholder="Rechercher un exercice ou un thème" value="${esc(S.q)}" aria-label="Rechercher"></div>
   <div class="chips" style="margin-bottom:12px">${['Tous', 'Échauffement', 'Atelier', 'À valider'].map(t => `<button class="chip" data-a="filter" data-v="${t}" aria-pressed="${S.filter === t}">${t}${t === 'À valider' && nv ? ` <b class="badge">${nv}</b>` : ''}</button>`).join('')}</div>
-  <div class="grid2" style="margin-bottom:12px"><button class="btn alt" data-a="newEx">＋ Créer</button><button class="btn alt" data-a="go" data-v="exia">✦ Avec l'IA</button></div>
+  <div class="grid2" style="margin-bottom:12px"><button class="btn alt" data-a="newEx">＋ Créer</button><button class="btn alt" data-a="iaOpen" data-v="decrire">✦ Créer avec l'IA</button></div>
+  <button class="btn alt" data-a="iaOpen" data-v="importer" style="margin-bottom:12px">✦ Importer un exercice (texte ou photo)</button>
   ${list.length ? list.map(exCard).join('') : `<div class="card mute">${S.filter === 'À valider' ? "Rien à valider. Les exercices créés par l'IA, par la veille ou depuis Claude arrivent ici." : 'Aucun exercice ne correspond.'}</div>`}
-  <button class="btn alt" data-a="go" data-v="import" style="margin-top:6px">Importer des exercices (JSON)</button>`;
+  <button class="link" data-a="go" data-v="import" style="margin-top:6px">Importer un fichier JSON ›</button>`;
 };
 
 V.exercice = () => {
@@ -94,9 +96,28 @@ V.exedit = () => {
   <button class="btn acc" data-a="saveEx">Enregistrer l'exercice</button>`;
 };
 
-V.exia = () => `<div class="card"><p style="margin-top:0">Décris l'exercice voulu en une phrase. L'IA prépare la fiche et le schéma, tu les vérifies avant de l'ajouter.</p>
-  <textarea id="aiph" rows="3" placeholder="Ex. : jeu de conduite avec opposition pour 8 joueurs, peu de matériel"></textarea>
-  <div style="margin-top:12px">${hasAI() ? `<button class="btn" data-a="aiEx" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Création en cours…' : 'Créer l\'exercice'}</button>` : `<div class="alert">Aucune clé API : ajoute ta clé OpenAI ou Gemini dans Réglages.</div><button class="btn alt" data-a="go" data-v="reglages">Ouvrir les réglages</button>`}</div></div>`;
+V.exia = () => {
+  if (!hasAI()) return `<div class="card"><div class="alert">Aucune clé API : ajoute ta clé OpenAI ou Gemini dans Réglages.</div><button class="btn alt" data-a="go" data-v="reglages">Ouvrir les réglages</button></div>`;
+  const ia = S.ia, busy = ia.busy ? 'disabled' : '';
+  if (!ia.ex) return `${chips(['Décrire un exercice', 'Importer un exercice'], ia.mode === 'importer' ? 'Importer un exercice' : 'Décrire un exercice', 'iaMode')}
+  <div class="card" style="margin-top:12px">${ia.mode === 'importer'
+    ? `<p style="margin-top:0">Colle le texte d'un exercice trouvé ailleurs (site, PDF, message, Claude…) ou ajoute la photo d'une fiche. L'IA le met au format de l'appli, schéma compris.</p>
+      <textarea id="aitxt" rows="6" placeholder="Colle ici le texte de l'exercice">${esc(ia.txt || '')}</textarea>
+      <label class="btn alt sm filebtn" style="margin-top:10px">📷 ${ia.img ? 'Changer la photo' : 'Ajouter une photo de fiche'}<input type="file" id="aiimg" accept="image/*" hidden></label>
+      ${ia.img ? `<div class="row" style="margin-top:8px"><img src="${ia.img}" alt="Photo de la fiche" class="thumb"><button class="link danger" data-a="iaNoImg">Retirer</button></div>` : ''}`
+    : `<p style="margin-top:0">Décris l'exercice voulu. L'IA prépare la fiche et le schéma, puis tu l'affines en discutant avec elle.</p>
+      <textarea id="aiph" rows="3" placeholder="Ex. : jeu de conduite avec opposition pour 8 joueurs, peu de matériel">${esc(ia.txt || '')}</textarea>`}
+    <div style="margin-top:12px"><button class="btn" data-a="iaStart" ${busy}>${ia.busy ? 'L\'IA prépare la fiche…' : ia.mode === 'importer' ? 'Mettre au format de l\'appli' : 'Créer l\'exercice'}</button></div></div>`;
+  const e = ia.ex;
+  return `${schemaSVG(e.sch, e.terrain, 'pitch-big')}
+  <div class="card"><h2 class="ttl">${esc(e.nom)}</h2><div class="mute" style="margin:-4px 0 8px">${esc(e.cat)} · ${esc(e.type)} · ${esc(e.theme)} · ${e.duree} min · ${esc(e.joueurs)}</div>
+  <p class="pre"><b>Matériel :</b> ${esc(e.mat) || '—'}</p><p class="pre"><b>Consignes :</b> ${esc(e.cons)}</p>${e.var ? `<p class="pre"><b>Variante :</b> ${esc(e.var)}</p>` : ''}</div>
+  <div class="chat">${ia.chat.map(m => `<div class="msg ${m.who}">${esc(m.text)}</div>`).join('')}${ia.busy ? '<div class="msg ai">L\'IA modifie l\'exercice…</div>' : ''}</div>
+  <div class="chips" style="margin:10px 0">${['Plus simple', 'Plus ludique', 'Avec opposition', 'Pour 10 enfants', 'Ajoute une variante'].map(t => `<button class="chip" data-a="iaQuick" data-v="${t}" ${busy}>${t}</button>`).join('')}</div>
+  <div class="ask"><textarea id="aimsg" rows="2" placeholder="Demande une modification : ajoute un défenseur, raccourcis les consignes…" aria-label="Demande une modification"></textarea><button class="btn" data-a="iaSend" ${busy} aria-label="Envoyer">➤</button></div>
+  <div class="stack" style="margin-top:14px"><button class="btn acc" data-a="iaSave" ${busy}>Ajouter à ma bibliothèque</button>
+  <div class="grid2"><button class="btn alt" data-a="iaManual" ${busy}>Ajuster à la main</button><button class="btn alt" data-a="iaReset" ${busy}>Recommencer</button></div></div>`;
+};
 
 V.import = () => `<div class="card"><p style="margin-top:0">Colle ici un exercice ou une liste d'exercices au format JSON (par exemple préparés avec Claude). Ils arrivent dans « À valider ».</p>
   <textarea id="imp" rows="8" placeholder='[{"nom":"…","cat":"Atelier","theme":"Passe","cons":"…"}]'></textarea>
@@ -342,12 +363,25 @@ const A = {
   saveEx: () => { const e = S.exDraft; if (!e.nom.trim()) { toast('Donne un nom à l\'exercice'); $('#fnom').focus(); return; } if (!e.id) e.id = uid(); put('exercises', e); toast('Exercice enregistré'); S.exDraft = null; go('exercice', { id: e.id }, true); },
   printEx: t => printHTML(printEx(getEx(t.dataset.id))),
   pngEx: async t => { const e = getEx(t.dataset.id); try { await saveFile(await schemaPNG(e.sch, e.terrain, e.nom.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'schema')); } catch { toast('Image impossible sur cet appareil'); } },
-  aiEx: async () => {
-    const ph = $('#aiph').value.trim(); if (!ph) { toast('Décris l\'exercice voulu'); return; }
-    S.busy = 'ex'; keep();
-    try { const e = normalizeExercise(await aiExercise(ph), uid); S.busy = ''; S.exDraft = { ...e, statut: 'valide', source: 'IA' }; go('exedit'); toast('Vérifie la fiche puis enregistre', true); }
-    catch (e) { S.busy = ''; keep(); toast('Erreur IA : ' + e.message, true); }
+  iaOpen: t => { if (!S.ia.ex || S.ia.mode !== t.dataset.v) S.ia = iaInit(t.dataset.v); go('exia'); },
+  iaMode: t => { S.ia.mode = t.dataset.v.startsWith('Importer') ? 'importer' : 'decrire'; S.ia.txt = ''; keep(); },
+  iaNoImg: () => { S.ia.img = null; keep(); },
+  iaStart: async () => {
+    const ia = S.ia, txt = ($('#aiph') || $('#aitxt')).value.trim(); ia.txt = txt;
+    if (!txt && !ia.img) { toast(ia.mode === 'importer' ? 'Colle un texte ou ajoute une photo' : 'Décris l\'exercice voulu'); return; }
+    ia.busy = true; keep();
+    try {
+      const out = ia.mode === 'importer' ? await aiConvert(txt, ia.img) : await aiExercise(txt);
+      ia.ex = normalizeExercise(out.ex, uid);
+      ia.chat = [{ who: 'me', text: ia.mode === 'importer' ? (txt ? 'Mets cet exercice au format de l\'appli.' : 'Mets la fiche de la photo au format de l\'appli.') : txt }, { who: 'ai', text: out.message || 'Voici une proposition. Dis-moi ce qu\'il faut changer.' }];
+    } catch (e) { toast('Erreur IA : ' + e.message, true); }
+    ia.busy = false; keep();
   },
+  iaSend: () => iaAsk($('#aimsg').value.trim()),
+  iaQuick: t => iaAsk(t.dataset.v),
+  iaSave: () => { const e = { ...S.ia.ex, statut: 'valide', source: S.ia.ex.source || 'IA' }; put('exercises', e); toast('Exercice ajouté à ta bibliothèque'); S.ia = iaInit(); go('exercice', { id: e.id }, true); },
+  iaManual: () => { S.exDraft = { ...JSON.parse(JSON.stringify(S.ia.ex)), statut: 'valide', source: 'IA' }; S.ia = iaInit(); go('exedit', {}, true); },
+  iaReset: () => { S.ia = iaInit(S.ia.mode); keep(); },
   doImport: () => {
     try { let o = JSON.parse($('#imp').value); if (!Array.isArray(o)) o = o.exercices || o.exercises || [o]; o.forEach(x => put('exercises', normalizeExercise(x, uid))); toast(o.length + ' exercice(s) à valider'); S.filter = 'À valider'; go('exercices', {}, true); }
     catch { toast('JSON non valide : vérifie le texte collé', true); }
@@ -406,6 +440,21 @@ const A = {
 };
 function keepForm() { const tx = $('#txt'); if (tx && S.draft) S.draft.req.texte = tx.value; const m = document.querySelector('details.more'); S.moreOpen = m ? m.open : false; keep(); }
 function keepEdit() { keep(); }
+async function iaAsk(instr) {
+  const ia = S.ia; if (!instr || ia.busy) return;
+  ia.chat.push({ who: 'me', text: instr }); ia.busy = true; keep(); scrollChat();
+  try { const out = await aiRefine(ia.ex, ia.chat.slice(0, -1), instr); ia.ex = { ...normalizeExercise(out.ex, uid), id: ia.ex.id }; ia.chat.push({ who: 'ai', text: out.message || 'C\'est modifié.' }); }
+  catch (e) { ia.chat.push({ who: 'ai', text: 'Erreur : ' + e.message }); }
+  ia.busy = false; keep(); scrollChat();
+}
+const scrollChat = () => { const a = document.querySelector('.ask'); if (a) a.scrollIntoView({ block: 'center' }); };
+function readImage(file) {
+  return new Promise((res, rej) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => { const k = Math.min(1, 1280 / Math.max(img.width, img.height)), c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k); c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', 0.82)); };
+    img.onerror = rej; img.src = url;
+  });
+}
 function confirmBox(msg, ok) {
   const el = document.createElement('div'); el.className = 'sheet';
   el.innerHTML = `<div role="alertdialog" aria-modal="true" aria-label="${esc(msg)}"><h2 style="font-size:24px;margin-bottom:14px">${esc(msg)}</h2><div class="grid2"><button class="btn alt" data-no>Annuler</button><button class="btn dangerb" data-yes>Supprimer</button></div></div>`;
@@ -431,6 +480,7 @@ document.addEventListener('change', e => {
   if (t.id === 'echSel') { S.draft.req.echId = t.value; return; }
   if (d.slot !== undefined) { const o = db.settings.slots[+d.slot]; o[d.k] = ['debut', 'fin'].includes(d.k) ? t.value : Number(t.value); st.setSettings({}); keep(); return; }
   if (d.pause !== undefined) { db.settings.pauses[+d.pause][d.k] = t.value; st.setSettings({}); return; }
+  if (t.id === 'aiimg' && t.files[0]) { const tx = $('#aitxt'); if (tx) S.ia.txt = tx.value; readImage(t.files[0]).then(d => { S.ia.img = d; keep(); }).catch(() => toast('Photo illisible')); return; }
   if (t.id === 'restore' && t.files[0]) { t.files[0].text().then(x => { try { st.importAll(x); toast('Données restaurées'); keep(); } catch { toast('Fichier non reconnu', true); } }); }
 });
 

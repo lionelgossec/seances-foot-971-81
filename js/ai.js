@@ -24,14 +24,14 @@ function explain(status, msg = '', who) {
 /* Petit test de la clé */
 export async function testAI() { const o = await ask('Réponds {"ok":true}'); return !!o; }
 
-async function ask(prompt) {
+async function ask(prompt, image) {
   const p = db.settings.ai.provider, key = keys[p], model = db.settings.ai.models[p];
   if (!key) throw new Error('Aucune clé API renseignée');
   let text;
   if (p === 'openai') {
     const call = (jsonMode, model) => fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
-      body: JSON.stringify({ model, ...(jsonMode ? { response_format: { type: 'json_object' } } : {}), messages: [{ role: 'system', content: CONTEXT }, { role: 'user', content: prompt }] })
+      body: JSON.stringify({ model, ...(jsonMode ? { response_format: { type: 'json_object' } } : {}), messages: [{ role: 'system', content: CONTEXT }, { role: 'user', content: image ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: image } }] : prompt }] })
     }).then(async r => ({ r, j: await r.json().catch(() => ({})) }));
     // Si le projet OpenAI n'a pas accès au modèle, on essaie les suivants et on garde celui qui marche
     const tried = [...new Set([model, ...OPENAI_FALLBACK])];
@@ -47,7 +47,7 @@ async function ask(prompt) {
   } else {
     const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(key)}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ systemInstruction: { parts: [{ text: CONTEXT }] }, contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } })
+      body: JSON.stringify({ systemInstruction: { parts: [{ text: CONTEXT }] }, contents: [{ role: 'user', parts: image ? [{ text: prompt }, { inline_data: { mime_type: image.slice(5, image.indexOf(';')), data: image.split(',')[1] } }] : [{ text: prompt }] }], generationConfig: { responseMimeType: 'application/json' } })
     });
     const j = await r.json();
     if (!r.ok) throw new Error(explain(r.status, j.error && j.error.message, 'Gemini'));
@@ -68,7 +68,24 @@ Réponds : {"echId":"","ats":["",...],"nouveaux":[],"explication":"une phrase"}`
   return ask(prompt);
 }
 
-/* Un exercice à partir d'une phrase */
+/* Atelier de création : créer, convertir, puis affiner en discutant.
+   Réponse attendue : {"exercice": {...}, "message": "phrase courte pour l'éducateur"} */
+const RULES = `Place les éléments du schéma de façon lisible, sans chevauchement, et cohérente avec les consignes. Reformule avec tes propres mots. Réponds : {"exercice": ${FORMAT_EX}, "message": "une ou deux phrases pour l'éducateur, en le tutoyant"}`;
+const unwrap = o => ({ ex: o.exercice || o.exercise || o, message: o.message || '' });
+
 export async function aiExercise(phrase) {
-  return ask(`Crée un exercice à partir de cette demande : "${phrase}". Réponds avec un seul objet au format ${FORMAT_EX}. Place les éléments du schéma de façon lisible, sans chevauchement.`);
+  return unwrap(await ask(`Crée un exercice à partir de cette demande : "${phrase}". ${RULES}`));
+}
+export async function aiConvert(text, image) {
+  return unwrap(await ask(`Voici un exercice trouvé ailleurs (texte collé${image ? ' et/ou photo d\'une fiche' : ''}). Transforme-le en fiche au format de l'appli, en gardant l'idée et l'organisation, et en dessinant le schéma s'il n'y en a pas.
+Texte : """${text || '(voir la photo)'}"""
+${RULES}`, image));
+}
+export async function aiRefine(current, history, instruction) {
+  const h = history.slice(-8).map(m => (m.who === 'me' ? 'Éducateur : ' : 'Assistant : ') + m.text).join('\n');
+  return unwrap(await ask(`Exercice actuel : ${JSON.stringify(current)}
+Échanges précédents :
+${h || '(aucun)'}
+Nouvelle demande de l'éducateur : "${instruction}"
+Modifie l'exercice en conséquence (garde ce qui n'est pas concerné, mets à jour le schéma si besoin). ${RULES}`));
 }
