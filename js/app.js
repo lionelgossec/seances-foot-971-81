@@ -1,0 +1,430 @@
+// Séances Foot : interface
+import * as st from './store.js';
+import { db, put, remove, getEx, getSession, exercises, sessions, uid, keys, sync } from './store.js';
+import { timing, blocks, occurrences, rulePlan, recentIds, labelDate, fromMin, toMin, isoDate, slotDur, normalizeExercise } from './logic.js';
+import { schemaSVG, mountEditor, schemaPNG } from './editor.js';
+import { hasAI, aiSession, aiExercise } from './ai.js';
+
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
+const BASE_THEMES = ['Motricité', 'Conduite', 'Passe', 'Contrôle', 'Tir', 'Duel', 'Jeu collectif'];
+const ECH_TYPES = ['Activation', 'Relais sans ballon', 'Relais avec ballon', 'Ludique'];
+const AT_TYPES = ['Technique', 'Ludique'];
+const MAT = ['Plots', 'Chasubles', 'Petits buts', 'Piquets', 'Cerceaux', 'Ballons'];
+const LIM = { eff: [4, 80, 1], educ: [1, 12, 1], at: [1, 6, 1], duree: [30, 150, 5], wd: [5, 25, 1], trans: [0, 10, 1], dat: [0, 25, 1], matchMin: [5, 30, 1], exduree: [3, 30, 1] };
+const TITLES = { exercices: 'Exercices', exercice: 'Fiche exercice', exedit: 'Exercice', exia: 'Créer avec l\'IA', import: 'Importer', seances: 'Séances', demande: 'Nouvelle séance', proposition: 'Proposition', seance: 'Séance', terrain: 'Mode terrain', reglages: 'Réglages' };
+const TABS = ['exercices', 'seances', 'reglages'];
+
+const S = { view: 'exercices', p: {}, tab: 'exercices', q: '', filter: 'Tous', draft: null, exDraft: null, busy: '' };
+const themes = () => [...new Set([...BASE_THEMES, ...exercises().map(e => e.theme).filter(Boolean)])];
+const toValidate = () => exercises().filter(e => e.statut === 'a_valider');
+
+/* ---------- navigation (le bouton retour du téléphone fonctionne) ---------- */
+function go(view, p = {}, replace = false) {
+  leaveTerrain();
+  S.view = view; S.p = p; if (TABS.includes(view)) S.tab = view;
+  history[replace ? 'replaceState' : 'pushState']({ view, p }, '');
+  render(); scrollTo(0, 0);
+}
+addEventListener('popstate', e => { leaveTerrain(); if (S.after) { const a = S.after; S.after = null; go(a.view, a.p); return; } const s = e.state || { view: 'exercices', p: {} }; S.view = s.view; S.p = s.p || {}; if (TABS.includes(S.view)) S.tab = S.view; render(); });
+
+function toast(m, long) { const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = m; document.body.append(t); setTimeout(() => t.remove(), long ? 4200 : 2200); }
+
+/* ---------- composants ---------- */
+const stepper = (label, path, unit = '', auto) => {
+  const v = getPath(path);
+  return `<div><span class="lab">${label}</span><div class="step"><button type="button" data-a="dec" data-path="${path}" aria-label="${label} : moins">−</button>
+  <input class="num" type="number" inputmode="numeric" data-path="${path}" value="${v || (auto ? '' : v)}" placeholder="${auto || ''}" aria-label="${label}">${unit ? `<span class="unit">${unit}</span>` : ''}
+  <button type="button" data-a="inc" data-path="${path}" aria-label="${label} : plus">+</button></div></div>`;
+};
+const chips = (list, sel, a, multi) => `<div class="chips">${list.map(t => `<button type="button" class="chip" data-a="${a}" data-v="${esc(t)}" aria-pressed="${multi ? sel.includes(t) : sel === t}">${esc(t)}</button>`).join('')}</div>`;
+const sw = (on, a, label, extra = '') => `<button type="button" class="sw" role="switch" aria-checked="${!!on}" aria-label="${label}" data-a="${a}" ${extra}></button>`;
+const pill = t => `<span class="pill">${esc(t)}</span>`;
+const exCard = e => `<div class="card"><button class="ex" data-a="openEx" data-id="${e.id}">${schemaSVG(e.sch, e.terrain, '', 'Schéma : ' + esc(e.nom))}<div><h3>${esc(e.nom)}</h3>${pill(e.theme)} <span class="mute">${esc(e.type)} · ${e.duree} min</span>${e.statut === 'a_valider' ? ' <span class="pill warnp">À valider</span>' : ''}<p class="clip">${esc(e.cons)}</p></div></button></div>`;
+
+function getPath(path) { const [root, ...ks] = path.split('.'); let o = root === 'settings' ? db.settings : root === 'ex' ? S.exDraft : S.draft; for (const k of ks) o = o?.[k]; return o; }
+function setPath(path, v) {
+  const [root, ...ks] = path.split('.'); let o = root === 'settings' ? db.settings : root === 'ex' ? S.exDraft : S.draft;
+  const last = ks.pop(); for (const k of ks) o = o[k];
+  const lk = LIM[last === 'duree' && root === 'ex' ? 'exduree' : last] || [0, 999, 1];
+  o[last] = Math.min(lk[1], Math.max(lk[0], Math.round(v)));
+  if (root === 'settings') st.setSettings({});
+}
+
+/* ---------- vues ---------- */
+const V = {};
+
+V.exercices = () => {
+  const q = S.q.toLowerCase(), nv = toValidate().length;
+  const list = exercises().filter(e => (S.filter === 'Tous' || (S.filter === 'À valider' ? e.statut === 'a_valider' : e.cat === S.filter))
+    && (!q || (e.nom + ' ' + e.theme + ' ' + e.type + ' ' + e.cons).toLowerCase().includes(q))).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
+  return `<div class="row" style="gap:8px;margin-bottom:10px"><input type="search" id="q" class="sp" placeholder="Rechercher un exercice ou un thème" value="${esc(S.q)}" aria-label="Rechercher"></div>
+  <div class="chips" style="margin-bottom:12px">${['Tous', 'Échauffement', 'Atelier', 'À valider'].map(t => `<button class="chip" data-a="filter" data-v="${t}" aria-pressed="${S.filter === t}">${t}${t === 'À valider' && nv ? ` <b class="badge">${nv}</b>` : ''}</button>`).join('')}</div>
+  <div class="grid2" style="margin-bottom:12px"><button class="btn alt" data-a="newEx">＋ Créer</button><button class="btn alt" data-a="go" data-v="exia">✦ Avec l'IA</button></div>
+  ${list.length ? list.map(exCard).join('') : `<div class="card mute">${S.filter === 'À valider' ? "Rien à valider. Les exercices créés par l'IA, par la veille ou depuis Claude arrivent ici." : 'Aucun exercice ne correspond.'}</div>`}
+  <button class="btn alt" data-a="go" data-v="import" style="margin-top:6px">Importer des exercices (JSON)</button>`;
+};
+
+V.exercice = () => {
+  const e = getEx(S.p.id); if (!e) return '<div class="card mute">Exercice introuvable.</div>';
+  return `${e.statut === 'a_valider' ? `<div class="card valid"><b>À valider</b><div class="mute" style="margin:2px 0 10px">${e.source ? 'Source : ' + esc(e.source) : 'Proposé automatiquement.'}</div><div class="grid2"><button class="btn" data-a="validate" data-id="${e.id}">Ajouter à ma bibliothèque</button><button class="btn alt" data-a="reject" data-id="${e.id}">Rejeter</button></div></div>` : ''}
+  ${schemaSVG(e.sch, e.terrain, 'pitch-big')}
+  <div class="card"><h2 class="ttl">${esc(e.nom)}</h2><dl><dt>Type</dt><dd>${esc(e.cat)} · ${esc(e.type)}</dd><dt>Thème</dt><dd>${esc(e.theme)}</dd><dt>Durée</dt><dd>${e.duree} min</dd><dt>Joueurs</dt><dd>${esc(e.joueurs) || '—'}</dd><dt>Matériel</dt><dd>${esc(e.mat) || '—'}</dd></dl></div>
+  <div class="card"><b>Organisation et consignes</b><p class="pre">${esc(e.cons) || '—'}</p></div>
+  ${e.var ? `<div class="card"><b>Variantes</b><p class="pre">${esc(e.var)}</p></div>` : ''}
+  <div class="grid2"><button class="btn" data-a="editEx" data-id="${e.id}">Modifier</button><button class="btn alt" data-a="dupEx" data-id="${e.id}">Dupliquer</button>
+  <button class="btn alt" data-a="printEx" data-id="${e.id}">PDF / imprimer</button><button class="btn alt" data-a="pngEx" data-id="${e.id}">Image du schéma</button></div>
+  <button class="link danger" data-a="delEx" data-id="${e.id}">Supprimer l'exercice</button>`;
+};
+
+V.exedit = () => {
+  const e = S.exDraft; if (!e) return '';
+  const types = e.cat === 'Échauffement' ? ECH_TYPES : AT_TYPES;
+  return `<div id="editor" class="f"></div>
+  <div class="f"><label for="fnom">Nom</label><input type="text" id="fnom" data-field="nom" value="${esc(e.nom)}" placeholder="Ex. : Le loup ballon"></div>
+  <div class="f"><span class="lab">Catégorie</span>${chips(['Échauffement', 'Atelier'], e.cat, 'exCat')}</div>
+  <div class="f"><span class="lab">Type</span>${chips(types, e.type, 'exType')}</div>
+  <div class="f"><span class="lab">Thème</span>${chips(themes(), e.theme, 'exTheme')}</div>
+  <div class="grid2 f">${stepper('Durée', 'ex.duree', 'min')}<div><label for="fj">Joueurs</label><input type="text" id="fj" data-field="joueurs" value="${esc(e.joueurs)}" placeholder="4 à 10"></div></div>
+  <div class="f"><label for="fm">Matériel</label><input type="text" id="fm" data-field="mat" value="${esc(e.mat)}" placeholder="Plots, ballons…"></div>
+  <div class="f"><label for="fc">Organisation et consignes</label><textarea id="fc" data-field="cons" rows="5">${esc(e.cons)}</textarea></div>
+  <div class="f"><label for="fv">Variantes</label><textarea id="fv" data-field="var" rows="3">${esc(e.var)}</textarea></div>
+  <button class="btn acc" data-a="saveEx">Enregistrer l'exercice</button>`;
+};
+
+V.exia = () => `<div class="card"><p style="margin-top:0">Décris l'exercice voulu en une phrase. L'IA prépare la fiche et le schéma, tu les vérifies avant de l'ajouter.</p>
+  <textarea id="aiph" rows="3" placeholder="Ex. : jeu de conduite avec opposition pour 8 joueurs, peu de matériel"></textarea>
+  <div style="margin-top:12px">${hasAI() ? `<button class="btn" data-a="aiEx" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Création en cours…' : 'Créer l\'exercice'}</button>` : `<div class="alert">Aucune clé API : ajoute ta clé OpenAI ou Gemini dans Réglages.</div><button class="btn alt" data-a="go" data-v="reglages">Ouvrir les réglages</button>`}</div></div>`;
+
+V.import = () => `<div class="card"><p style="margin-top:0">Colle ici un exercice ou une liste d'exercices au format JSON (par exemple préparés avec Claude). Ils arrivent dans « À valider ».</p>
+  <textarea id="imp" rows="8" placeholder='[{"nom":"…","cat":"Atelier","theme":"Passe","cons":"…"}]'></textarea>
+  <div style="margin-top:12px"><button class="btn" data-a="doImport">Importer</button></div></div>
+  <details class="more card"><summary>Voir le format attendu</summary><pre class="code">${esc(JSON.stringify({ nom: 'Nom', cat: 'Atelier', type: 'Technique', theme: 'Passe', duree: 10, joueurs: '4 à 10', mat: 'Plots, ballons', cons: 'Consignes', var: 'Variante', terrain: 'demi', source: 'https://…', sch: [{ t: 'j', x: 30, y: 40, c: 'a' }, { t: 'p', x: 50, y: 20 }, { t: 'b', x: 32, y: 44 }, { t: 'g', x: 50, y: 3 }, { t: 'f', x1: 32, y1: 40, x2: 50, y2: 22, k: 'passe' }] }, null, 1))}</pre>
+  <button class="btn alt sm" data-a="copyFormat">Copier le format</button></details>`;
+
+V.seances = () => {
+  const oc = occurrences(db.settings.slots, db.settings.pauses, new Date(), 28, 4), all = sessions();
+  const find = o => all.find(s => s.date === o.date && s.debut === o.debut);
+  const today = isoDate(new Date());
+  const past = all.filter(s => s.date < today).sort((a, b) => (b.date + b.debut).localeCompare(a.date + a.debut));
+  const futureLoose = all.filter(s => s.date >= today && !oc.some(o => o.date === s.date && o.debut === s.debut));
+  return `<h2 class="h2" style="margin-top:4px">Prochaines séances</h2>
+  ${oc.length ? oc.map((o, i) => { const s = find(o); return `<div class="card${i === 0 ? ' next1' : ''}"><div class="row"><div class="sp"><b>${esc(labelDate(o.date))} · ${o.debut.replace(':', 'h')} – ${o.fin.replace(':', 'h')}</b><div class="mute">${o.duree} min · ${o.match ? 'avec match' : 'sans match'} · ${s ? '<b class="ok">prête</b>' : 'à préparer'}</div></div></div>
+    <div style="margin-top:10px">${s ? `<div class="grid2"><button class="btn" data-a="openS" data-id="${s.id}">Ouvrir</button><button class="btn acc" data-a="terrainS" data-id="${s.id}">Mode terrain</button></div>` : `<button class="btn ${i === 0 ? 'acc' : 'alt sm'}" data-a="prep" data-i="${i}">Préparer</button>`}</div></div>`; }).join('')
+    : `<div class="card mute">Aucun créneau à venir. Ajoute tes créneaux dans Réglages.</div>`}
+  ${futureLoose.map(s => `<div class="card"><div class="row"><div class="sp"><b>${esc(labelDate(s.date))} · ${s.debut.replace(':', 'h')}</b><div class="mute">Séance hors créneau · prête</div></div><button class="btn alt sm" data-a="openS" data-id="${s.id}">Ouvrir</button></div></div>`).join('')}
+  <button class="link" data-a="go" data-v="reglages">Gérer les créneaux ›</button>
+  <h2 class="h2">Historique</h2>
+  ${past.length ? past.slice(0, 30).map(s => `<div class="card"><div class="row"><div class="sp"><b>${esc(labelDate(s.date))}</b> ${s.req.themes.map(pill).join(' ')}<div class="mute">${s.req.duree} min · ${s.req.eff} enfants · ${s.plan.ats.length} ateliers</div></div><button class="btn alt sm" data-a="openS" data-id="${s.id}">Ouvrir</button></div></div>`).join('') : '<div class="card mute">Les séances passées apparaîtront ici.</div>'}`;
+};
+
+V.demande = () => {
+  const d = S.draft; if (!d) return '';
+  const r = d.req, echs = exercises().filter(e => e.cat === 'Échauffement' && e.statut !== 'a_valider');
+  return `<div class="card head"><b>${esc(labelDate(d.date))} · ${d.debut.replace(':', 'h')}${d.fin ? ' – ' + d.fin.replace(':', 'h') : ''}</b><div>Réglages repris de ta dernière séance. Ajuste et valide.</div></div>
+  <div class="f"><label for="txt">Ta demande ${hasAI() ? '(l\'IA en tient compte)' : '(facultatif)'}</label><textarea id="txt" rows="2" placeholder="Ex. : passe et contrôle, beaucoup de jeu">${esc(r.texte)}</textarea></div>
+  <div class="grid2 f">${stepper('Enfants', 'draft.req.eff')}${stepper('Durée', 'draft.req.duree', 'min')}${stepper('Éducateurs', 'draft.req.educ')}${stepper('Ateliers', 'draft.req.at')}</div>
+  <div class="f"><span class="lab">Thèmes <span class="mute">(un ou plusieurs)</span></span>${chips(themes(), r.themes, 'theme', true)}</div>
+  <div class="f tog"><span><b>Match à la fin</b><br><span class="mute">${r.matchMin} min minimum</span></span>${sw(r.match, 'match', 'Match à la fin')}</div>
+  <div class="card f"><b>Échauffement collectif</b><div class="mute" style="margin-bottom:10px">Tout le groupe ensemble · ${r.eff} enfants</div>
+    <div class="f">${stepper('Durée', 'draft.req.wd', 'min')}</div>
+    <div class="f"><span class="lab">Type</span>${chips(ECH_TYPES, r.ech, 'ech')}</div>
+    <label for="echSel">Exercice</label><select id="echSel"><option value="">Choisi automatiquement</option>${echs.map(e => `<option value="${e.id}"${r.echId === e.id ? ' selected' : ''}>${esc(e.nom)} (${esc(e.type)})</option>`).join('')}</select></div>
+  <details class="more"${S.moreOpen ? ' open' : ''}><summary>Plus de réglages</summary>
+    <div class="grid2 f">${stepper('Transition', 'draft.req.trans', 'min')}${stepper('Durée atelier', 'draft.req.dat', 'min', 'Auto')}</div>
+    <div class="f tog"><span><b>Doubler les ateliers</b><br><span class="mute">Chaque exercice sur 2 zones</span></span>${sw(r.dup, 'dup', 'Doubler les ateliers')}</div>
+    <div class="f"><span class="lab">Matériel disponible</span>${chips(MAT, r.mat, 'mat', true)}</div>
+  </details>
+  <button class="btn" data-a="propose" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Préparation…' : hasAI() ? '✦ Proposer une séance' : 'Proposer une séance'}</button>`;
+};
+
+function planView(d, editable) {
+  const r = d.req, b = blocks(r, d.plan, getEx), n = d.plan.ats.length, zones = n * (r.dup ? 2 : 1);
+  const [hh] = [toMin(d.debut)];
+  const det = e => e ? `<details class="xd"><summary>Voir l'exercice</summary>${schemaSVG(e.sch, e.terrain)}<p class="pre">${esc(e.cons)}</p><p class="mute"><b>Matériel :</b> ${esc(e.mat) || '—'}${e.var ? `<br><b>Variante :</b> ${esc(e.var)}` : ''}</p></details>` : '';
+  return `${b.tm.alerts.map(a => `<div class="alert">${esc(a)}</div>`).join('')}
+  ${d.explication ? `<div class="card mute">✦ ${esc(d.explication)}</div>` : ''}
+  <div class="sum"><div><b>${b.total}</b><span>minutes</span></div><div><b>${n} × ${b.tm.d}</b><span>ateliers (min)</span></div><div><b>${zones ? Math.ceil(r.eff / zones) : 0}</b><span>enfants / groupe</span></div></div>
+  ${r.dup ? `<div class="card mute">Ateliers doublés : chaque exercice sur 2 zones, ${zones} groupes.</div>` : ''}
+  <div>${b.list.map((x, i) => x.k === 'tr' ? `<div class="blk tr"><div class="t">${x.dur}′</div><div class="b">${esc(x.nom)}</div></div>` : (() => {
+    const e = x.id ? getEx(x.id) : null;
+    const kind = x.k === 'e' ? `Échauffement collectif · ${r.eff} enfants` : x.k === 'm' ? 'Match' : (r.dup ? `Atelier ${x.num} × 2 zones` : `Atelier ${x.num}`);
+    return `<div class="blk ${x.k}"><div class="t">${fromMin(hh + x.start)}</div><div class="b"><div class="row"><div class="sp"><h3>${esc(x.nom)}</h3><div class="mute">${kind} · ${x.dur} min${e ? ' · ' + esc(e.theme) : ''}${e && e.statut === 'a_valider' ? ' · <b class="warnt">nouveau, à valider</b>' : ''}</div></div>
+    ${editable && x.k !== 'm' ? `<button class="link" data-a="swap" data-k="${x.k}" data-id="${x.id}">Changer</button>` : ''}</div>
+    ${editable && x.k === 'a' ? `<div class="row mini"><button class="link" data-a="moveAt" data-i="${x.num - 1}" data-d="-1" aria-label="Monter" ${x.num === 1 ? 'disabled' : ''}>↑</button><button class="link" data-a="moveAt" data-i="${x.num - 1}" data-d="1" aria-label="Descendre" ${x.num === n ? 'disabled' : ''}>↓</button><button class="link danger" data-a="delAt" data-i="${x.num - 1}">Retirer</button></div>` : ''}
+    ${det(e)}</div></div>`; })()).join('')}</div>
+  ${editable ? `<button class="btn alt sm" data-a="addAt" style="margin:4px 0 12px">＋ Ajouter un atelier</button>` : ''}`;
+}
+
+V.proposition = () => {
+  const d = S.draft; if (!d || !d.plan) return '';
+  return `${planView(d, true)}
+  <details class="more card"><summary>Groupes (coller depuis Groupes Foot)</summary><textarea id="grp" rows="5" placeholder="Groupe 1 : …">${esc(d.groupes || '')}</textarea></details>
+  <div class="stack"><button class="btn acc" data-a="saveS">Enregistrer la séance</button><button class="btn alt" data-a="back">${d._depth === 1 ? 'Annuler' : 'Modifier la demande'}</button></div>`;
+};
+
+V.seance = () => {
+  const s = getSession(S.p.id); if (!s) return '<div class="card mute">Séance introuvable.</div>';
+  return `<div class="card head"><b>${esc(labelDate(s.date))} · ${s.debut.replace(':', 'h')}${s.fin ? ' – ' + s.fin.replace(':', 'h') : ''}</b><div>${s.req.themes.join(', ') || 'Sans thème'} · ${s.req.eff} enfants · ${s.req.educ} éducateurs</div></div>
+  <button class="btn acc" data-a="terrainS" data-id="${s.id}" style="margin-bottom:12px">Mode terrain</button>
+  ${planView(s, false)}
+  ${s.groupes ? `<div class="card"><b>Groupes</b><p class="pre">${esc(s.groupes)}</p></div>` : ''}
+  <div class="grid2"><button class="btn alt" data-a="editS" data-id="${s.id}">Modifier</button><button class="btn alt" data-a="printS" data-id="${s.id}">PDF / imprimer</button></div>
+  <button class="link danger" data-a="delS" data-id="${s.id}">Supprimer la séance</button>`;
+};
+
+/* ---------- mode terrain : minuteur, signal à chaque changement, écran allumé ---------- */
+const T = { sid: null, i: 0, left: null, end: 0, run: false, h: null, lock: null };
+const fmt = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+let ac = null;
+function beep() {
+  try { ac = ac || new AudioContext(); [0, .3, .6].forEach(d => { const o = ac.createOscillator(), g = ac.createGain(); o.frequency.value = 880; o.connect(g); g.connect(ac.destination); g.gain.setValueAtTime(.3, ac.currentTime + d); o.start(ac.currentTime + d); o.stop(ac.currentTime + d + .2); }); } catch { }
+  try { navigator.vibrate && navigator.vibrate([300, 120, 300]); } catch { }
+}
+async function wake(on) { try { if (on && 'wakeLock' in navigator) T.lock = await navigator.wakeLock.request('screen'); else if (T.lock) { await T.lock.release(); T.lock = null; } } catch { } }
+function leaveTerrain() { clearInterval(T.h); T.run = false; wake(false); }
+const tBlocks = () => { const s = getSession(T.sid); return s ? blocks(s.req, s.plan, getEx).list : []; };
+function tick() {
+  if (!T.run) return;
+  T.left = Math.max(0, Math.ceil((T.end - Date.now()) / 1000));
+  const c = $('#clock'); if (c) c.textContent = fmt(T.left);
+  if (T.left <= 0) nextBlock(true);
+}
+function nextBlock(auto) {
+  const bl = tBlocks(); T.i++; beep();
+  if (T.i >= bl.length) { T.run = false; clearInterval(T.h); wake(false); render(); return; }
+  T.left = bl[T.i].dur * 60; if (T.run || auto) { T.run = true; T.end = Date.now() + T.left * 1000; }
+  render(); const tb = $('#tb'); if (tb) { tb.classList.add('flash'); setTimeout(() => tb.classList.remove('flash'), 1600); }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && T.run) { wake(true); tick(); } });
+
+V.terrain = () => {
+  if (!T.sid || T.sid !== S.p.id) { T.sid = S.p.id; T.i = 0; T.left = null; }
+  const s = getSession(T.sid); if (!s) return '';
+  const bl = tBlocks(), b = bl[T.i] || { nom: 'Séance terminée', dur: 0, k: 'end' }, n = s.plan.ats.length;
+  if (T.left == null) T.left = b.dur * 60;
+  const e = b.id ? getEx(b.id) : null;
+  const rot = b.k === 'a' ? b.num - 1 : null;
+  const kind = { tr: 'Changement de bloc', e: `Échauffement collectif · ${s.req.eff} enfants`, m: 'Match', a: `Ateliers en cours · ${n} groupes`, end: 'Bravo !' }[b.k];
+  const name = x => x.k === 'a' ? `Rotation ${x.num} / ${n}` : x.nom;
+  return `<div class="terrain" id="tb"><div class="k">${kind}</div><h2>${esc(name(b))}</h2><div class="clock" id="clock">${fmt(T.left)}</div>
+  ${b.k === 'end' ? `<button class="btn" data-a="go" data-v="seances" style="margin-top:14px">Terminer</button>` : `<div class="ctr"><button class="btn" data-a="play">${T.run ? 'Pause' : 'Démarrer'}</button><button class="btn alt" data-a="skip">Suivant</button></div>`}</div>
+  ${rot !== null ? `<div class="card"><b>Qui va où</b><div class="rot">${s.plan.ats.map((id, a) => `<div><span>Atelier ${a + 1}</span><b>Groupe ${((a - rot) % n + n) % n + 1}</b><em>${esc(getEx(id)?.nom || '')}</em></div>`).join('')}</div></div>` : ''}
+  ${b.k === 'a' ? s.plan.ats.map((id, a) => { const x = getEx(id); return x ? `<details class="card xd"><summary>Atelier ${a + 1} · ${esc(x.nom)}</summary><p class="pre">${esc(x.cons)}</p></details>` : ''; }).join('') : e ? `<div class="card"><b>Consignes</b><p class="pre">${esc(e.cons)}</p></div>` : ''}
+  <h2 class="h2">Ensuite</h2><ul class="next">${bl.slice(T.i + 1).filter(x => x.k !== 'tr').map(x => `<li><b>${fromMin(toMin(s.debut) + x.start)}</b><span>${esc(name(x))} · ${x.dur} min</span></li>`).join('') || '<li>Fin de séance</li>'}</ul>`;
+};
+
+V.reglages = () => {
+  const s = db.settings;
+  return `<div class="card stack"><b>Créneaux d'entraînement</b><div class="mute">Les prochaines séances sont créées à partir de ces créneaux.</div>
+  ${s.slots.map((o, i) => `<div class="slot"><div class="grid2"><select data-slot="${i}" data-k="jour" aria-label="Jour">${JOURS.map((j, k) => `<option value="${k}"${Number(o.jour) === k ? ' selected' : ''}>${j}</option>`).join('')}</select>
+    <select data-slot="${i}" data-k="freq" aria-label="Récurrence"><option value="1"${Number(o.freq) === 1 ? ' selected' : ''}>Chaque semaine</option><option value="2"${Number(o.freq) === 2 ? ' selected' : ''}>Toutes les 2 sem.</option></select></div>
+    <div class="grid2" style="margin-top:8px"><label class="tl">Début<input type="time" data-slot="${i}" data-k="debut" value="${o.debut}"></label><label class="tl">Fin<input type="time" data-slot="${i}" data-k="fin" value="${o.fin}"></label></div>
+    <div class="row" style="margin-top:8px"><span class="mute sp">${slotDur(o)} min</span><span>Match par défaut</span>${sw(o.match, 'slotMatch', 'Match par défaut', `data-i="${i}"`)}</div>
+    <button class="link danger" data-a="delSlot" data-i="${i}">Supprimer ce créneau</button></div>`).join('')}
+  <button class="btn alt sm" data-a="addSlot">＋ Ajouter un créneau</button></div>
+
+  <div class="card stack"><b>Périodes sans entraînement</b><div class="mute">Vacances, trêve… Aucune séance n'est proposée sur ces dates.</div>
+  ${s.pauses.map((p, i) => `<div class="slot"><input type="text" data-pause="${i}" data-k="nom" value="${esc(p.nom)}" aria-label="Nom de la période"><div class="grid2" style="margin-top:8px"><label class="tl">Du<input type="date" data-pause="${i}" data-k="debut" value="${p.debut}"></label><label class="tl">Au<input type="date" data-pause="${i}" data-k="fin" value="${p.fin}"></label></div><button class="link danger" data-a="delPause" data-i="${i}">Supprimer</button></div>`).join('')}
+  <button class="btn alt sm" data-a="addPause">＋ Ajouter une période</button></div>
+
+  <div class="card stack"><b>Valeurs par défaut</b>
+  <div class="grid2">${stepper('Enfants', 'settings.defaults.eff')}${stepper('Éducateurs', 'settings.defaults.educ')}${stepper('Ateliers', 'settings.defaults.at')}${stepper('Échauffement', 'settings.defaults.wd', 'min')}${stepper('Transition', 'settings.defaults.trans', 'min')}${stepper('Match mini', 'settings.defaults.matchMin', 'min')}</div></div>
+
+  <div class="card stack"><b>Assistant IA (facultatif)</b><div class="mute">Sans clé, les séances sont proposées par règles à partir de ta bibliothèque. La clé reste sur cet appareil.</div>
+  ${chips(['OpenAI', 'Gemini'], s.ai.provider === 'openai' ? 'OpenAI' : 'Gemini', 'provider')}
+  <input type="password" id="aikey" value="${esc(keys[s.ai.provider])}" placeholder="Clé API ${s.ai.provider === 'openai' ? 'OpenAI' : 'Gemini'}" aria-label="Clé API" autocomplete="off">
+  <label class="tl">Modèle<input type="text" id="aimodel" value="${esc(s.ai.models[s.ai.provider])}"></label>
+  <button class="btn alt sm" data-a="saveAI">Enregistrer</button></div>
+
+  <div class="card stack"><b>Synchronisation ordi / téléphone</b>
+  <div class="mute">État : <b>${sync.status === 'local' ? 'sur cet appareil uniquement' : esc(sync.status)}</b>${sync.user ? ' · ' + esc(sync.user.email) : ''}${sync.error ? `<br><span class="warnt">${esc(sync.error)}</span>` : ''}</div>
+  ${sync.user ? `<div class="grid2"><button class="btn alt sm" data-a="syncNow">Synchroniser</button><button class="btn alt sm" data-a="logout">Se déconnecter</button></div>`
+    : st.supaConf.url ? `<input type="email" id="email" placeholder="Ton adresse e-mail" aria-label="E-mail" autocomplete="email"><button class="btn sm" data-a="login">Recevoir le lien de connexion</button>` : ''}
+  <details class="more"><summary>Configuration Supabase</summary><input type="text" id="surl" value="${esc(st.supaConf.url)}" placeholder="URL du projet (https://xxx.supabase.co)" aria-label="URL Supabase" style="margin-bottom:8px"><input type="text" id="sanon" value="${esc(st.supaConf.anon)}" placeholder="Clé publique (anon)" aria-label="Clé anon"><button class="btn alt sm" data-a="saveSupa" style="margin-top:8px">Enregistrer</button></details></div>
+
+  <div class="card stack"><b>Mes données</b><div class="grid2"><button class="btn alt sm" data-a="exportAll">Sauvegarder</button><label class="btn alt sm filebtn">Restaurer<input type="file" id="restore" accept="application/json,.json" hidden></label></div></div>
+  <p class="mute" style="text-align:center">Séances Foot · version 1.0</p>`;
+};
+
+/* ---------- impression (PDF via « Enregistrer en PDF ») ---------- */
+function printHTML(html) { $('#print').innerHTML = html; setTimeout(() => window.print(), 60); }
+const printEx = e => `<article class="pex"><h1>${esc(e.nom)}</h1><p class="pm">${esc(e.cat)} · ${esc(e.type)} · ${esc(e.theme)} · ${e.duree} min · ${esc(e.joueurs)}</p>${schemaSVG(e.sch, e.terrain, 'psch')}<p><b>Matériel :</b> ${esc(e.mat)}</p><p class="pre"><b>Consignes :</b> ${esc(e.cons)}</p>${e.var ? `<p class="pre"><b>Variantes :</b> ${esc(e.var)}</p>` : ''}</article>`;
+function printSession(s) {
+  const b = blocks(s.req, s.plan, getEx);
+  printHTML(`<h1>Séance du ${esc(labelDate(s.date))} · ${s.debut.replace(':', 'h')}</h1><p class="pm">${s.req.eff} enfants · ${s.req.educ} éducateurs · ${s.req.themes.join(', ')}</p>
+  <table><tbody>${b.list.map(x => `<tr class="${x.k}"><td>${fromMin(toMin(s.debut) + x.start)}</td><td>${esc(x.nom)}</td><td>${x.dur} min</td></tr>`).join('')}</tbody></table>
+  ${[s.plan.echId, ...s.plan.ats].map(getEx).filter(Boolean).map(printEx).join('')}${s.groupes ? `<h2>Groupes</h2><p class="pre">${esc(s.groupes)}</p>` : ''}`);
+}
+async function saveFile(file) {
+  try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); return; } } catch (e) { if (e.name === 'AbortError') return; }
+  const a = document.createElement('a'); a.href = URL.createObjectURL(file); a.download = file.name; document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+}
+
+/* ---------- séance : brouillon ---------- */
+function newDraft(o) {
+  const df = db.settings.defaults, last = db.settings.lastReq || {};
+  return {
+    id: null, date: o.date, debut: o.debut, fin: o.fin || '', groupes: '', plan: null,
+    req: { texte: '', eff: last.eff ?? df.eff, educ: last.educ ?? df.educ, at: last.at ?? df.at, duree: o.duree || 75, match: o.match ?? true, matchMin: df.matchMin,
+      themes: last.themes || df.themes, ech: last.ech || df.ech, echId: '', wd: df.wd, trans: df.trans, dat: 0, dup: false, mat: last.mat || df.mat }
+  };
+}
+async function propose() {
+  const d = S.draft, r = d.req, rec = recentIds(sessions());
+  const tx = $('#txt'); if (tx) r.texte = tx.value;
+  st.setSettings({ lastReq: { eff: r.eff, educ: r.educ, at: r.at, themes: r.themes, ech: r.ech, mat: r.mat } });
+  d.explication = '';
+  if (hasAI()) {
+    S.busy = 'ia'; render();
+    try {
+      const out = await aiSession(r, exercises(), rec);
+      const map = {};
+      (out.nouveaux || []).forEach((nx, k) => { const e = normalizeExercise(nx, uid); put('exercises', e); map['new-' + k] = e.id; });
+      const ids = (out.ats || []).map(id => map[id] || id).filter(id => getEx(id)).slice(0, r.at);
+      const base = rulePlan(r, exercises(), rec);
+      while (ids.length < r.at && base.ats.length) { const x = base.ats.shift(); if (!ids.includes(x)) ids.push(x); }
+      d.plan = { echId: r.echId || (getEx(out.echId) ? out.echId : base.echId), ats: ids, dup: r.dup };
+      d.explication = out.explication || '';
+    } catch (e) { toast('IA indisponible (' + e.message + '). Proposition par règles.', true); d.plan = rulePlan(r, exercises(), rec); }
+    S.busy = '';
+  } else d.plan = rulePlan(r, exercises(), rec);
+  go('proposition');
+}
+
+/* ---------- sélecteur d'exercice ---------- */
+function picker(cat, onPick, exclude = []) {
+  const list = exercises().filter(e => e.cat === cat && !exclude.includes(e.id) && e.statut !== 'a_valider');
+  const th = S.draft ? S.draft.req.themes : [];
+  list.sort((a, b) => (th.includes(b.theme) - th.includes(a.theme)) || a.nom.localeCompare(b.nom, 'fr'));
+  const el = document.createElement('div'); el.className = 'sheet';
+  el.innerHTML = `<div role="dialog" aria-modal="true" aria-label="Choisir un exercice"><div class="row"><h2 class="sp" style="font-size:24px">Choisir ${cat === 'Atelier' ? 'un atelier' : 'un échauffement'}</h2><button class="back dark" data-close aria-label="Fermer">✕</button></div>
+  <input type="search" placeholder="Rechercher" aria-label="Rechercher" style="margin:10px 0">
+  <div class="plist">${list.map(e => `<button class="pick" data-pick="${e.id}"><b>${esc(e.nom)}</b><span class="mute">${esc(e.theme)} · ${esc(e.type)}</span></button>`).join('') || '<p class="mute">Aucun autre exercice disponible.</p>'}</div></div>`;
+  document.body.append(el);
+  const close = () => el.remove();
+  el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]')) close(); const p = e.target.closest('[data-pick]'); if (p) { close(); onPick(p.dataset.pick); } });
+  el.querySelector('input').addEventListener('input', e => { const q = e.target.value.toLowerCase(); el.querySelectorAll('.pick').forEach(b => { b.hidden = !b.textContent.toLowerCase().includes(q); }); });
+}
+
+/* ---------- rendu ---------- */
+function render() {
+  const v = S.view;
+  $('#view').innerHTML = (V[v] || V.exercices)();
+  $('#title').textContent = TITLES[v] || '';
+  $('#back').hidden = TABS.includes(v);
+  $('#fab').hidden = !['exercices', 'seances'].includes(v);
+  document.querySelectorAll('.nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === S.tab));
+  const nv = toValidate().length, bd = $('#navbadge'); bd.hidden = !nv; bd.textContent = nv;
+  if (v === 'exedit' && S.exDraft) mountEditor($('#editor'), S.exDraft);
+}
+function keep() { const y = scrollY; render(); scrollTo(0, y); }
+st.onChange(() => { if (['reglages', 'exercices', 'seances'].includes(S.view)) keep(); });
+
+/* ---------- actions ---------- */
+const A = {
+  go: t => go(t.dataset.v),
+  back: () => history.back(),
+  filter: t => { S.filter = t.dataset.v; keep(); },
+  openEx: t => go('exercice', { id: t.dataset.id }),
+  newEx: () => { S.exDraft = { id: null, nom: '', cat: 'Atelier', type: 'Technique', theme: (S.draft && S.draft.req.themes[0]) || 'Conduite', duree: 10, joueurs: '', mat: '', cons: '', var: '', sch: [], terrain: 'demi', statut: 'valide', source: '' }; go('exedit'); },
+  editEx: t => { S.exDraft = JSON.parse(JSON.stringify(getEx(t.dataset.id))); go('exedit', { id: t.dataset.id }); },
+  dupEx: t => { const e = { ...JSON.parse(JSON.stringify(getEx(t.dataset.id))), id: uid() }; e.nom += ' (copie)'; put('exercises', e); toast('Exercice dupliqué'); go('exercice', { id: e.id }, true); },
+  delEx: t => confirmBox('Supprimer cet exercice ?', () => { remove('exercises', t.dataset.id); toast('Exercice supprimé'); history.back(); }),
+  validate: t => { const e = getEx(t.dataset.id); put('exercises', { ...e, statut: 'valide' }); toast('Ajouté à ta bibliothèque'); keep(); },
+  reject: t => { remove('exercises', t.dataset.id); toast('Exercice rejeté'); history.back(); },
+  exCat: t => { S.exDraft.cat = t.dataset.v; S.exDraft.type = t.dataset.v === 'Échauffement' ? 'Activation' : 'Technique'; keepEdit(); },
+  exType: t => { S.exDraft.type = t.dataset.v; keepEdit(); },
+  exTheme: t => { S.exDraft.theme = t.dataset.v; keepEdit(); },
+  saveEx: () => { const e = S.exDraft; if (!e.nom.trim()) { toast('Donne un nom à l\'exercice'); $('#fnom').focus(); return; } if (!e.id) e.id = uid(); put('exercises', e); toast('Exercice enregistré'); S.exDraft = null; go('exercice', { id: e.id }, true); },
+  printEx: t => printHTML(printEx(getEx(t.dataset.id))),
+  pngEx: async t => { const e = getEx(t.dataset.id); try { await saveFile(await schemaPNG(e.sch, e.terrain, e.nom.replace(/[^\p{L}\p{N} _-]/gu, '').trim() || 'schema')); } catch { toast('Image impossible sur cet appareil'); } },
+  aiEx: async () => {
+    const ph = $('#aiph').value.trim(); if (!ph) { toast('Décris l\'exercice voulu'); return; }
+    S.busy = 'ex'; keep();
+    try { const e = normalizeExercise(await aiExercise(ph), uid); S.busy = ''; S.exDraft = { ...e, statut: 'valide', source: 'IA' }; go('exedit'); toast('Vérifie la fiche puis enregistre', true); }
+    catch (e) { S.busy = ''; keep(); toast('Erreur IA : ' + e.message, true); }
+  },
+  doImport: () => {
+    try { let o = JSON.parse($('#imp').value); if (!Array.isArray(o)) o = o.exercices || o.exercises || [o]; o.forEach(x => put('exercises', normalizeExercise(x, uid))); toast(o.length + ' exercice(s) à valider'); S.filter = 'À valider'; go('exercices', {}, true); }
+    catch { toast('JSON non valide : vérifie le texte collé', true); }
+  },
+  copyFormat: async () => { try { await navigator.clipboard.writeText($('pre.code').textContent); toast('Format copié'); } catch { toast('Copie impossible'); } },
+
+  prep: t => { const o = occurrences(db.settings.slots, db.settings.pauses, new Date(), 28, 4)[+t.dataset.i]; S.draft = newDraft(o); S.draft._depth = 2; go('demande'); },
+  fab: () => { const o = occurrences(db.settings.slots, db.settings.pauses, new Date(), 28, 1)[0]; const nowD = new Date(); S.draft = newDraft(o || { date: isoDate(nowD), debut: fromMin(nowD.getHours() * 60 + nowD.getMinutes()).replace('h', ':'), duree: 75, match: true }); S.draft._depth = 2; go('demande'); },
+  dec: t => { const p = t.dataset.path, k = p.split('.').pop(); let v = (getPath(p) || 0) - ((LIM[k] || [0, 0, 1])[2]); if (k === 'dat' && v < 6) v = 0; setPath(p, v); keepForm(); },
+  inc: t => { const p = t.dataset.path, k = p.split('.').pop(); let v = (getPath(p) || 0) + ((LIM[k] || [0, 0, 1])[2]); if (k === 'dat' && v < 6) v = 6; setPath(p, v); keepForm(); },
+  theme: t => { const r = S.draft.req, v = t.dataset.v; r.themes = r.themes.includes(v) ? r.themes.filter(x => x !== v) : [...r.themes, v]; keepForm(); },
+  ech: t => { S.draft.req.ech = t.dataset.v; S.draft.req.echId = ''; keepForm(); },
+  mat: t => { const r = S.draft.req, v = t.dataset.v; r.mat = r.mat.includes(v) ? r.mat.filter(x => x !== v) : [...r.mat, v]; keepForm(); },
+  match: () => { S.draft.req.match = !S.draft.req.match; keepForm(); },
+  dup: () => { S.draft.req.dup = !S.draft.req.dup; if (S.draft.plan) S.draft.plan.dup = S.draft.req.dup; keepForm(); },
+  propose,
+  swap: t => { const d = S.draft; if (t.dataset.k === 'e') picker('Échauffement', id => { d.plan.echId = id; keep(); }, [d.plan.echId]); else picker('Atelier', id => { d.plan.ats[d.plan.ats.indexOf(t.dataset.id)] = id; keep(); }, d.plan.ats); },
+  moveAt: t => { const a = S.draft.plan.ats, i = +t.dataset.i, j = i + +t.dataset.d; [a[i], a[j]] = [a[j], a[i]]; keep(); },
+  delAt: t => { S.draft.plan.ats.splice(+t.dataset.i, 1); S.draft.req.at = S.draft.plan.ats.length; keep(); },
+  addAt: () => picker('Atelier', id => { S.draft.plan.ats.push(id); S.draft.req.at = S.draft.plan.ats.length; keep(); }, S.draft.plan.ats),
+  saveS: () => { const d = S.draft, g = $('#grp'); if (g) d.groupes = g.value; const rec = put('sessions', { id: d.id || uid(), date: d.date, debut: d.debut, fin: d.fin, req: d.req, plan: d.plan, groupes: d.groupes, explication: d.explication || '' }); S.draft = null; toast('Séance enregistrée'); const depth = d._depth || 1; S.after = { view: 'seance', p: { id: rec.id } }; history.go(-depth); },
+  openS: t => go('seance', { id: t.dataset.id }),
+  editS: t => { S.draft = JSON.parse(JSON.stringify(getSession(t.dataset.id))); S.draft._depth = 1; go('proposition'); },
+  delS: t => confirmBox('Supprimer cette séance ?', () => { remove('sessions', t.dataset.id); toast('Séance supprimée'); history.back(); }),
+  printS: t => printSession(getSession(t.dataset.id)),
+  terrainS: t => { T.sid = t.dataset.id; T.i = 0; T.left = null; go('terrain', { id: t.dataset.id }); },
+  play: t => {
+    try { ac = ac || new AudioContext(); ac.resume(); } catch { }
+    T.run = !T.run; clearInterval(T.h);
+    if (T.run) { T.end = Date.now() + T.left * 1000; T.h = setInterval(tick, 500); wake(true); } else wake(false);
+    t.textContent = T.run ? 'Pause' : 'Démarrer';
+  },
+  skip: () => { const was = T.run; nextBlock(false); if (!was) { T.run = false; render(); } },
+
+  addSlot: () => { db.settings.slots.push({ jour: 3, debut: '18:00', fin: '19:30', freq: 1, match: true }); st.setSettings({}); keep(); },
+  delSlot: t => { db.settings.slots.splice(+t.dataset.i, 1); st.setSettings({}); keep(); },
+  slotMatch: t => { const o = db.settings.slots[+t.dataset.i]; o.match = !o.match; st.setSettings({}); keep(); },
+  addPause: () => { const d = isoDate(new Date()); db.settings.pauses.push({ nom: 'Vacances', debut: d, fin: d }); st.setSettings({}); keep(); },
+  delPause: t => { db.settings.pauses.splice(+t.dataset.i, 1); st.setSettings({}); keep(); },
+  provider: t => { db.settings.ai.provider = t.dataset.v === 'OpenAI' ? 'openai' : 'gemini'; st.setSettings({}); keep(); },
+  saveAI: () => { const p = db.settings.ai.provider; keys[p] = $('#aikey').value.trim(); st.saveKeys(); db.settings.ai.models[p] = $('#aimodel').value.trim() || db.settings.ai.models[p]; st.setSettings({}); toast('Assistant IA enregistré'); },
+  saveSupa: async () => { st.saveSupaConf($('#surl').value, $('#sanon').value); toast('Configuration enregistrée'); await st.initSupabase(); keep(); },
+  login: async () => { const em = $('#email').value.trim(); if (!em) return; try { await st.login(em); toast('Lien envoyé : ouvre-le depuis cet appareil', true); } catch (e) { toast('Erreur : ' + e.message, true); } },
+  logout: () => st.logout(),
+  syncNow: () => st.syncNow(),
+  exportAll: () => saveFile(new File([st.exportAll()], 'seances-foot-sauvegarde-' + isoDate(new Date()) + '.json', { type: 'application/json' }))
+};
+function keepForm() { const tx = $('#txt'); if (tx && S.draft) S.draft.req.texte = tx.value; const m = document.querySelector('details.more'); S.moreOpen = m ? m.open : false; keep(); }
+function keepEdit() { keep(); }
+function confirmBox(msg, ok) {
+  const el = document.createElement('div'); el.className = 'sheet';
+  el.innerHTML = `<div role="alertdialog" aria-modal="true" aria-label="${esc(msg)}"><h2 style="font-size:24px;margin-bottom:14px">${esc(msg)}</h2><div class="grid2"><button class="btn alt" data-no>Annuler</button><button class="btn dangerb" data-yes>Supprimer</button></div></div>`;
+  document.body.append(el);
+  el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-no]')) el.remove(); if (e.target.closest('[data-yes]')) { el.remove(); ok(); } });
+}
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('button'); if (!t) return;
+  if (t.dataset.tab) return go(t.dataset.tab);
+  if (t.id === 'back') return history.length > 1 ? history.back() : go(S.tab);
+  if (t.id === 'fab') return A.fab();
+  const a = t.dataset.a; if (a && A[a]) A[a](t);
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.id === 'q') { S.q = t.value; const pos = t.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(pos, pos); }
+  if (t.dataset.field && S.exDraft) S.exDraft[t.dataset.field] = t.value;
+});
+document.addEventListener('change', e => {
+  const t = e.target, d = t.dataset;
+  if (t.classList.contains('num') && d.path) { const v = parseInt(t.value, 10); if (!isNaN(v)) setPath(d.path, v); else if (d.path.endsWith('.dat')) setPath(d.path, 0); if (d.path.startsWith('draft')) keepForm(); else keep(); return; }
+  if (t.id === 'echSel') { S.draft.req.echId = t.value; return; }
+  if (d.slot !== undefined) { const o = db.settings.slots[+d.slot]; o[d.k] = ['debut', 'fin'].includes(d.k) ? t.value : Number(t.value); st.setSettings({}); keep(); return; }
+  if (d.pause !== undefined) { db.settings.pauses[+d.pause][d.k] = t.value; st.setSettings({}); return; }
+  if (t.id === 'restore' && t.files[0]) { t.files[0].text().then(x => { try { st.importAll(x); toast('Données restaurées'); keep(); } catch { toast('Fichier non reconnu', true); } }); }
+});
+
+/* ---------- démarrage ---------- */
+history.replaceState({ view: 'exercices', p: {} }, '');
+render();
+st.initSupabase();
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => { });
