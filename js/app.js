@@ -5,7 +5,7 @@ import { timing, blocks, occurrences, rulePlan, recentIds, labelDate, fromMin, t
 import { schemaSVG, mountEditor, schemaPNG } from './editor.js';
 import { hasAI, aiSession, aiExercise, aiConvert, aiRefine, testAI, DEFAULT_MODELS } from './ai.js';
 
-export const APP_VERSION = '1.5';
+export const APP_VERSION = '1.6';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -98,24 +98,25 @@ V.exedit = () => {
 
 V.exia = () => {
   if (!hasAI()) return `<div class="card"><div class="alert">Aucune clé API : ajoute ta clé OpenAI ou Gemini dans Réglages.</div><button class="btn alt" data-a="go" data-v="reglages">Ouvrir les réglages</button></div>`;
-  const ia = S.ia, busy = ia.busy ? 'disabled' : '';
-  if (!ia.ex) return `${chips(['Décrire un exercice', 'Importer un exercice'], ia.mode === 'importer' ? 'Importer un exercice' : 'Décrire un exercice', 'iaMode')}
+  const ia = S.ia, busy = ia.busy ? 'disabled' : '', tg = ia.target, oldEx = tg && tg.oldId ? getEx(tg.oldId) : null;
+  const banner = tg ? `<div class="card head"><b>Pour ta séance</b><div>${tg.mode === 'add' ? 'Nouvel atelier à ajouter' : `Remplacer « ${esc(oldEx ? oldEx.nom : '')} »`} · ${esc(tg.cat)}. L'IA tient compte des thèmes, du nombre d'enfants et du matériel.</div></div>` : '';
+  if (!ia.ex) return `${banner}${chips(['Décrire un exercice', 'Importer un exercice'], ia.mode === 'importer' ? 'Importer un exercice' : 'Décrire un exercice', 'iaMode')}
   <div class="card" style="margin-top:12px">${ia.mode === 'importer'
     ? `<p style="margin-top:0">Colle le texte d'un exercice trouvé ailleurs (site, PDF, message, Claude…) ou ajoute la photo d'une fiche. L'IA le met au format de l'appli, schéma compris.</p>
       <textarea id="aitxt" rows="6" placeholder="Colle ici le texte de l'exercice">${esc(ia.txt || '')}</textarea>
       <label class="btn alt sm filebtn" style="margin-top:10px">📷 ${ia.img ? 'Changer la photo' : 'Ajouter une photo de fiche'}<input type="file" id="aiimg" accept="image/*" hidden></label>
       ${ia.img ? `<div class="row" style="margin-top:8px"><img src="${ia.img}" alt="Photo de la fiche" class="thumb"><button class="link danger" data-a="iaNoImg">Retirer</button></div>` : ''}`
     : `<p style="margin-top:0">Décris l'exercice voulu. L'IA prépare la fiche et le schéma, puis tu l'affines en discutant avec elle.</p>
-      <textarea id="aiph" rows="3" placeholder="Ex. : jeu de conduite avec opposition pour 8 joueurs, peu de matériel">${esc(ia.txt || '')}</textarea>`}
+      <textarea id="aiph" rows="3" placeholder="${tg ? 'Facultatif : précise ce que tu veux, ou laisse vide pour une proposition adaptée' : 'Ex. : jeu de conduite avec opposition pour 8 joueurs, peu de matériel'}">${esc(ia.txt || '')}</textarea>`}
     <div style="margin-top:12px"><button class="btn" data-a="iaStart" ${busy}>${ia.busy ? 'L\'IA prépare la fiche…' : ia.mode === 'importer' ? 'Mettre au format de l\'appli' : 'Créer l\'exercice'}</button></div></div>`;
   const e = ia.ex;
-  return `${schemaSVG(e.sch, e.terrain, 'pitch-big')}
+  return `${banner}${schemaSVG(e.sch, e.terrain, 'pitch-big')}
   <div class="card"><h2 class="ttl">${esc(e.nom)}</h2><div class="mute" style="margin:-4px 0 8px">${esc(e.cat)} · ${esc(e.type)} · ${esc(e.theme)} · ${e.duree} min · ${esc(e.joueurs)}</div>
   <p class="pre"><b>Matériel :</b> ${esc(e.mat) || '—'}</p><p class="pre"><b>Consignes :</b> ${esc(e.cons)}</p>${e.var ? `<p class="pre"><b>Variante :</b> ${esc(e.var)}</p>` : ''}</div>
   <div class="chat">${ia.chat.map(m => `<div class="msg ${m.who}">${esc(m.text)}</div>`).join('')}${ia.busy ? '<div class="msg ai">L\'IA modifie l\'exercice…</div>' : ''}</div>
   <div class="chips" style="margin:10px 0">${['Plus simple', 'Plus ludique', 'Avec opposition', 'Pour 10 enfants', 'Ajoute une variante'].map(t => `<button class="chip" data-a="iaQuick" data-v="${t}" ${busy}>${t}</button>`).join('')}</div>
   <div class="ask"><textarea id="aimsg" rows="2" placeholder="Demande une modification : ajoute un défenseur, raccourcis les consignes…" aria-label="Demande une modification"></textarea><button class="btn" data-a="iaSend" ${busy} aria-label="Envoyer">➤</button></div>
-  <div class="stack" style="margin-top:14px"><button class="btn acc" data-a="iaSave" ${busy}>Ajouter à ma bibliothèque</button>
+  <div class="stack" style="margin-top:14px">${tg ? `<button class="btn acc" data-a="iaUse" ${busy}>Utiliser dans la séance</button>` : `<button class="btn acc" data-a="iaSave" ${busy}>Ajouter à ma bibliothèque</button>`}
   <div class="grid2"><button class="btn alt" data-a="iaManual" ${busy}>Ajuster à la main</button><button class="btn alt" data-a="iaReset" ${busy}>Recommencer</button></div></div>`;
 };
 
@@ -161,6 +162,12 @@ V.demande = () => {
   <button class="btn" data-a="propose" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Préparation…' : hasAI() ? '✦ Proposer une séance' : 'Proposer une séance'}</button>`;
 };
 
+const noteOf = (d, id) => (d.plan.notes || {})[id] || '';
+function noteBox(d, id, editable) {
+  const n = noteOf(d, id);
+  if (!editable) return n ? `<p class="note">📝 ${esc(n)}</p>` : '';
+  return `<details class="xd"${n ? ' open' : ''}><summary>${n ? '📝 Note' : '＋ Ajouter une note'}</summary><textarea class="bnote" data-id="${id}" rows="2" placeholder="Ex. : sur le terrain 2, insister sur le pied faible">${esc(n)}</textarea></details>`;
+}
 function planView(d, editable) {
   const r = d.req, b = blocks(r, d.plan, getEx), n = d.plan.ats.length, zones = n * (r.dup ? 2 : 1);
   const [hh] = [toMin(d.debut)];
@@ -175,13 +182,14 @@ function planView(d, editable) {
     return `<div class="blk ${x.k}"><div class="t">${fromMin(hh + x.start)}</div><div class="b"><div class="row"><div class="sp"><h3>${esc(x.nom)}</h3><div class="mute">${kind} · ${x.dur} min${e ? ' · ' + esc(e.theme) : ''}${e && e.statut === 'a_valider' ? ' · <b class="warnt">nouveau, à valider</b>' : ''}</div></div>
     ${editable && x.k !== 'm' ? `<button class="link" data-a="swap" data-k="${x.k}" data-id="${x.id}">Changer</button>` : ''}</div>
     ${editable && x.k === 'a' ? `<div class="row mini"><button class="link" data-a="moveAt" data-i="${x.num - 1}" data-d="-1" aria-label="Monter" ${x.num === 1 ? 'disabled' : ''}>↑</button><button class="link" data-a="moveAt" data-i="${x.num - 1}" data-d="1" aria-label="Descendre" ${x.num === n ? 'disabled' : ''}>↓</button><button class="link danger" data-a="delAt" data-i="${x.num - 1}">Retirer</button></div>` : ''}
-    ${det(e)}</div></div>`; })()).join('')}</div>
+    ${det(e)}${x.id ? noteBox(d, x.id, editable) : ''}</div></div>`; })()).join('')}</div>
   ${editable ? `<button class="btn alt sm" data-a="addAt" style="margin:4px 0 12px">＋ Ajouter un atelier</button>` : ''}`;
 }
 
 V.proposition = () => {
   const d = S.draft; if (!d || !d.plan) return '';
   return `${planView(d, true)}
+  <div class="card"><label for="notes">Notes de séance</label><textarea id="notes" rows="3" placeholder="Consignes générales, matériel à prévoir, éducateurs absents…">${esc(d.notes || '')}</textarea></div>
   <details class="more card"><summary>Groupes (coller depuis Groupes Foot)</summary><textarea id="grp" rows="5" placeholder="Groupe 1 : …">${esc(d.groupes || '')}</textarea></details>
   <div class="stack"><button class="btn acc" data-a="saveS">Enregistrer la séance</button><button class="btn alt" data-a="back">${d._depth === 1 ? 'Annuler' : 'Modifier la demande'}</button></div>`;
 };
@@ -191,6 +199,7 @@ V.seance = () => {
   return `<div class="card head"><b>${esc(labelDate(s.date))} · ${s.debut.replace(':', 'h')}${s.fin ? ' – ' + s.fin.replace(':', 'h') : ''}</b><div>${s.req.themes.join(', ') || 'Sans thème'} · ${s.req.eff} enfants · ${s.req.educ} éducateurs</div></div>
   <button class="btn acc" data-a="terrainS" data-id="${s.id}" style="margin-bottom:12px">Mode terrain</button>
   ${planView(s, false)}
+  ${s.notes ? `<div class="card"><b>Notes de séance</b><p class="pre">${esc(s.notes)}</p></div>` : ''}
   ${s.groupes ? `<div class="card"><b>Groupes</b><p class="pre">${esc(s.groupes)}</p></div>` : ''}
   <div class="grid2"><button class="btn alt" data-a="editS" data-id="${s.id}">Modifier</button><button class="btn alt" data-a="printS" data-id="${s.id}">PDF / imprimer</button></div>
   <button class="link danger" data-a="delS" data-id="${s.id}">Supprimer la séance</button>`;
@@ -233,7 +242,8 @@ V.terrain = () => {
   return `<div class="terrain" id="tb"><div class="k">${kind}</div><h2>${esc(name(b))}</h2><div class="clock" id="clock">${fmt(T.left)}</div>
   ${b.k === 'end' ? `<button class="btn" data-a="go" data-v="seances" style="margin-top:14px">Terminer</button>` : `<div class="ctr"><button class="btn" data-a="play">${T.run ? 'Pause' : 'Démarrer'}</button><button class="btn alt" data-a="skip">Suivant</button></div>`}</div>
   ${rot !== null ? `<div class="card"><b>Qui va où</b><div class="rot">${s.plan.ats.map((id, a) => `<div><span>Atelier ${a + 1}</span><b>Groupe ${((a - rot) % n + n) % n + 1}</b><em>${esc(getEx(id)?.nom || '')}</em></div>`).join('')}</div></div>` : ''}
-  ${b.k === 'a' ? s.plan.ats.map((id, a) => { const x = getEx(id); return x ? `<details class="card xd"><summary>Atelier ${a + 1} · ${esc(x.nom)}</summary><p class="pre">${esc(x.cons)}</p></details>` : ''; }).join('') : e ? `<div class="card"><b>Consignes</b><p class="pre">${esc(e.cons)}</p></div>` : ''}
+  ${b.k === 'a' ? s.plan.ats.map((id, a) => { const x = getEx(id); return x ? `<details class="card xd"><summary>Atelier ${a + 1} · ${esc(x.nom)}${noteOf(s, id) ? ' 📝' : ''}</summary><p class="pre">${esc(x.cons)}</p>${noteBox(s, id, false)}</details>` : ''; }).join('') : e ? `<div class="card"><b>Consignes</b><p class="pre">${esc(e.cons)}</p>${noteBox(s, e.id, false)}</div>` : ''}
+  ${s.notes ? `<div class="card"><b>Notes de séance</b><p class="pre">${esc(s.notes)}</p></div>` : ''}
   <h2 class="h2">Ensuite</h2><ul class="next">${bl.slice(T.i + 1).filter(x => x.k !== 'tr').map(x => `<li><b>${fromMin(toMin(s.debut) + x.start)}</b><span>${esc(name(x))} · ${x.dur} min</span></li>`).join('') || '<li>Fin de séance</li>'}</ul>`;
 };
 
@@ -278,7 +288,7 @@ function printSession(s) {
   const b = blocks(s.req, s.plan, getEx);
   printHTML(`<h1>Séance du ${esc(labelDate(s.date))} · ${s.debut.replace(':', 'h')}</h1><p class="pm">${s.req.eff} enfants · ${s.req.educ} éducateurs · ${s.req.themes.join(', ')}</p>
   <table><tbody>${b.list.map(x => `<tr class="${x.k}"><td>${fromMin(toMin(s.debut) + x.start)}</td><td>${esc(x.nom)}</td><td>${x.dur} min</td></tr>`).join('')}</tbody></table>
-  ${[s.plan.echId, ...s.plan.ats].map(getEx).filter(Boolean).map(printEx).join('')}${s.groupes ? `<h2>Groupes</h2><p class="pre">${esc(s.groupes)}</p>` : ''}`);
+  ${s.notes ? `<p class="pre"><b>Notes :</b> ${esc(s.notes)}</p>` : ''}${[s.plan.echId, ...s.plan.ats].map(getEx).filter(Boolean).map(e => printEx(e) + (noteOf(s, e.id) ? `<p class="pre"><b>Note :</b> ${esc(noteOf(s, e.id))}</p>` : '')).join('')}${s.groupes ? `<h2>Groupes</h2><p class="pre">${esc(s.groupes)}</p>` : ''}`);
 }
 async function saveFile(file) {
   try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); return; } } catch (e) { if (e.name === 'AbortError') return; }
@@ -317,17 +327,18 @@ async function propose() {
 }
 
 /* ---------- sélecteur d'exercice ---------- */
-function picker(cat, onPick, exclude = []) {
+function picker(cat, onPick, exclude = [], onAI) {
   const list = exercises().filter(e => e.cat === cat && !exclude.includes(e.id) && e.statut !== 'a_valider');
   const th = S.draft ? S.draft.req.themes : [];
   list.sort((a, b) => (th.includes(b.theme) - th.includes(a.theme)) || a.nom.localeCompare(b.nom, 'fr'));
   const el = document.createElement('div'); el.className = 'sheet';
   el.innerHTML = `<div role="dialog" aria-modal="true" aria-label="Choisir un exercice"><div class="row"><h2 class="sp" style="font-size:24px">Choisir ${cat === 'Atelier' ? 'un atelier' : 'un échauffement'}</h2><button class="back dark" data-close aria-label="Fermer">✕</button></div>
-  <input type="search" placeholder="Rechercher" aria-label="Rechercher" style="margin:10px 0">
+  ${onAI && hasAI() ? `<button class="btn acc" data-ai style="margin-top:10px">✦ Créer avec l'IA pour cette place</button>` : ''}
+  <input type="search" placeholder="Rechercher dans ma bibliothèque" aria-label="Rechercher" style="margin:10px 0">
   <div class="plist">${list.map(e => `<button class="pick" data-pick="${e.id}"><b>${esc(e.nom)}</b><span class="mute">${esc(e.theme)} · ${esc(e.type)}</span></button>`).join('') || '<p class="mute">Aucun autre exercice disponible.</p>'}</div></div>`;
   document.body.append(el);
   const close = () => el.remove();
-  el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]')) close(); const p = e.target.closest('[data-pick]'); if (p) { close(); onPick(p.dataset.pick); } });
+  el.addEventListener('click', e => { if (e.target === el || e.target.closest('[data-close]')) close(); if (e.target.closest('[data-ai]')) { close(); onAI(); return; } const p = e.target.closest('[data-pick]'); if (p) { close(); onPick(p.dataset.pick); } });
   el.querySelector('input').addEventListener('input', e => { const q = e.target.value.toLowerCase(); el.querySelectorAll('.pick').forEach(b => { b.hidden = !b.textContent.toLowerCase().includes(q); }); });
 }
 
@@ -368,12 +379,13 @@ const A = {
   iaNoImg: () => { S.ia.img = null; keep(); },
   iaStart: async () => {
     const ia = S.ia, txt = ($('#aiph') || $('#aitxt')).value.trim(); ia.txt = txt;
-    if (!txt && !ia.img) { toast(ia.mode === 'importer' ? 'Colle un texte ou ajoute une photo' : 'Décris l\'exercice voulu'); return; }
+    if (!txt && !ia.img && !ia.target) { toast(ia.mode === 'importer' ? 'Colle un texte ou ajoute une photo' : 'Décris l\'exercice voulu'); return; }
     ia.busy = true; keep();
     try {
-      const out = ia.mode === 'importer' ? await aiConvert(txt, ia.img) : await aiExercise(txt);
+      const ctx = slotContext(ia.target);
+      const out = ia.mode === 'importer' ? await aiConvert(txt, ia.img) : await aiExercise(txt || 'Propose l\'exercice le plus adapté à cette place dans la séance.', ctx);
       ia.ex = normalizeExercise(out.ex, uid);
-      ia.chat = [{ who: 'me', text: ia.mode === 'importer' ? (txt ? 'Mets cet exercice au format de l\'appli.' : 'Mets la fiche de la photo au format de l\'appli.') : txt }, { who: 'ai', text: out.message || 'Voici une proposition. Dis-moi ce qu\'il faut changer.' }];
+      ia.chat = [{ who: 'me', text: ia.mode === 'importer' ? (txt ? 'Mets cet exercice au format de l\'appli.' : 'Mets la fiche de la photo au format de l\'appli.') : (txt || 'Propose-moi un exercice pour cette place.') }, { who: 'ai', text: out.message || 'Voici une proposition. Dis-moi ce qu\'il faut changer.' }];
     } catch (e) { toast('Erreur IA : ' + e.message, true); }
     ia.busy = false; keep();
   },
@@ -398,11 +410,19 @@ const A = {
   match: () => { S.draft.req.match = !S.draft.req.match; keepForm(); },
   dup: () => { S.draft.req.dup = !S.draft.req.dup; if (S.draft.plan) S.draft.plan.dup = S.draft.req.dup; keepForm(); },
   propose,
-  swap: t => { const d = S.draft; if (t.dataset.k === 'e') picker('Échauffement', id => { d.plan.echId = id; keep(); }, [d.plan.echId]); else picker('Atelier', id => { d.plan.ats[d.plan.ats.indexOf(t.dataset.id)] = id; keep(); }, d.plan.ats); },
+  swap: t => { const d = S.draft, k = t.dataset.k, old = t.dataset.id, cat = k === 'e' ? 'Échauffement' : 'Atelier';
+    const ai = () => iaForSlot({ mode: 'replace', k, oldId: old, cat });
+    if (k === 'e') picker(cat, id => { d.plan.echId = id; keep(); }, [d.plan.echId], ai); else picker(cat, id => { d.plan.ats[d.plan.ats.indexOf(old)] = id; keep(); }, d.plan.ats, ai); },
   moveAt: t => { const a = S.draft.plan.ats, i = +t.dataset.i, j = i + +t.dataset.d; [a[i], a[j]] = [a[j], a[i]]; keep(); },
   delAt: t => { S.draft.plan.ats.splice(+t.dataset.i, 1); S.draft.req.at = S.draft.plan.ats.length; keep(); },
-  addAt: () => picker('Atelier', id => { S.draft.plan.ats.push(id); S.draft.req.at = S.draft.plan.ats.length; keep(); }, S.draft.plan.ats),
-  saveS: () => { const d = S.draft, g = $('#grp'); if (g) d.groupes = g.value; const rec = put('sessions', { id: d.id || uid(), date: d.date, debut: d.debut, fin: d.fin, req: d.req, plan: d.plan, groupes: d.groupes, explication: d.explication || '' }); S.draft = null; toast('Séance enregistrée'); const depth = d._depth || 1; S.after = { view: 'seance', p: { id: rec.id } }; history.go(-depth); },
+  addAt: () => picker('Atelier', id => { S.draft.plan.ats.push(id); S.draft.req.at = S.draft.plan.ats.length; keep(); }, S.draft.plan.ats, () => iaForSlot({ mode: 'add', k: 'a', cat: 'Atelier' })),
+  iaUse: () => {
+    const tg = S.ia.target, d = S.draft, e = { ...S.ia.ex, cat: tg.cat, statut: 'valide', source: S.ia.ex.source || 'IA' };
+    put('exercises', e);
+    if (d && d.plan) { if (tg.mode === 'add') { d.plan.ats.push(e.id); d.req.at = d.plan.ats.length; } else if (tg.k === 'e') d.plan.echId = e.id; else d.plan.ats[d.plan.ats.indexOf(tg.oldId)] = e.id; }
+    S.ia = iaInit(); toast('Exercice placé dans la séance et ajouté à ta bibliothèque', true); history.back();
+  },
+  saveS: () => { const d = S.draft, g = $('#grp'); if (g) d.groupes = g.value; const rec = put('sessions', { id: d.id || uid(), date: d.date, debut: d.debut, fin: d.fin, req: d.req, plan: d.plan, groupes: d.groupes, notes: d.notes || '', explication: d.explication || '' }); S.draft = null; toast('Séance enregistrée'); const depth = d._depth || 1; S.after = { view: 'seance', p: { id: rec.id } }; history.go(-depth); },
   openS: t => go('seance', { id: t.dataset.id }),
   editS: t => { S.draft = JSON.parse(JSON.stringify(getSession(t.dataset.id))); S.draft._depth = 1; go('proposition'); },
   delS: t => confirmBox('Supprimer cette séance ?', () => { remove('sessions', t.dataset.id); toast('Séance supprimée'); history.back(); }),
@@ -440,10 +460,18 @@ const A = {
 };
 function keepForm() { const tx = $('#txt'); if (tx && S.draft) S.draft.req.texte = tx.value; const m = document.querySelector('details.more'); S.moreOpen = m ? m.open : false; keep(); }
 function keepEdit() { keep(); }
+function iaForSlot(target) { S.ia = iaInit('decrire'); S.ia.target = target; go('exia'); }
+function slotContext(tg) {
+  const d = S.draft; if (!d || !tg) return '';
+  const r = d.req, n = Math.max(1, d.plan.ats.length + (tg.mode === 'add' ? 1 : 0)), old = tg.oldId ? getEx(tg.oldId) : null;
+  const others = [d.plan.echId, ...d.plan.ats].filter(id => id !== tg.oldId).map(id => getEx(id)?.nom).filter(Boolean);
+  const tm = timing(r, n);
+  return `Contexte : c'est ${tg.cat === 'Échauffement' ? `l'échauffement collectif (${r.eff} enfants ensemble, ${r.wd} min, type souhaité : ${r.ech})` : `un atelier en rotation (groupes d'environ ${Math.ceil(r.eff / (n * (r.dup ? 2 : 1)))} enfants, ${tm.d} min, un éducateur)`}. Catégorie obligatoire : ${tg.cat}. Thèmes de la séance : ${r.themes.join(', ') || 'au choix'}. Matériel disponible : ${r.mat.join(', ')}.${old ? ` Il remplace « ${old.nom} » (${old.theme}).` : ''} Autres exercices de la séance, à ne pas répéter : ${others.join(', ') || 'aucun'}.`;
+}
 async function iaAsk(instr) {
   const ia = S.ia; if (!instr || ia.busy) return;
   ia.chat.push({ who: 'me', text: instr }); ia.busy = true; keep(); scrollChat();
-  try { const out = await aiRefine(ia.ex, ia.chat.slice(0, -1), instr); ia.ex = { ...normalizeExercise(out.ex, uid), id: ia.ex.id }; ia.chat.push({ who: 'ai', text: out.message || 'C\'est modifié.' }); }
+  try { const out = await aiRefine(ia.ex, ia.chat.slice(0, -1), instr, slotContext(ia.target)); ia.ex = { ...normalizeExercise(out.ex, uid), id: ia.ex.id }; ia.chat.push({ who: 'ai', text: out.message || 'C\'est modifié.' }); }
   catch (e) { ia.chat.push({ who: 'ai', text: 'Erreur : ' + e.message }); }
   ia.busy = false; keep(); scrollChat();
 }
@@ -473,6 +501,9 @@ document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'q') { S.q = t.value; const pos = t.selectionStart; render(); const q = $('#q'); q.focus(); q.setSelectionRange(pos, pos); }
   if (t.dataset.field && S.exDraft) S.exDraft[t.dataset.field] = t.value;
+  if (t.classList.contains('bnote') && S.draft) { S.draft.plan.notes = { ...(S.draft.plan.notes || {}), [t.dataset.id]: t.value }; }
+  if (t.id === 'notes' && S.draft) S.draft.notes = t.value;
+  if (t.id === 'grp' && S.draft) S.draft.groupes = t.value;
 });
 document.addEventListener('change', e => {
   const t = e.target, d = t.dataset;

@@ -73,17 +73,17 @@ Réponds : {"echId":"","ats":["",...],"nouveaux":[],"explication":"une phrase"}`
 const RULES = `Place les éléments du schéma de façon lisible, sans chevauchement, et cohérente avec les consignes. Reformule avec tes propres mots. Réponds : {"exercice": ${FORMAT_EX}, "message": "une ou deux phrases pour l'éducateur, en le tutoyant"}`;
 const unwrap = o => ({ ex: o.exercice || o.exercise || o, message: o.message || '' });
 
-export async function aiExercise(phrase) {
-  return unwrap(await ask(`Crée un exercice à partir de cette demande : "${phrase}". ${RULES}`));
+export async function aiExercise(phrase, ctx = '') {
+  return unwrap(await ask(`${ctx ? ctx + '\n' : ''}Crée un exercice à partir de cette demande : "${phrase}". ${RULES}`));
 }
 export async function aiConvert(text, image) {
   return unwrap(await ask(`Voici un exercice trouvé ailleurs (texte collé${image ? ' et/ou photo d\'une fiche' : ''}). Transforme-le en fiche au format de l'appli, en gardant l'idée et l'organisation, et en dessinant le schéma s'il n'y en a pas.
 Texte : """${text || '(voir la photo)'}"""
 ${RULES}`, image));
 }
-export async function aiRefine(current, history, instruction) {
+export async function aiRefine(current, history, instruction, ctx = '') {
   const h = history.slice(-8).map(m => (m.who === 'me' ? 'Éducateur : ' : 'Assistant : ') + m.text).join('\n');
-  return unwrap(await ask(`Exercice actuel : ${JSON.stringify(current)}
+  return unwrap(await ask(`${ctx ? ctx + '\n' : ''}Exercice actuel : ${JSON.stringify(current)}
 Échanges précédents :
 ${h || '(aucun)'}
 Nouvelle demande de l'éducateur : "${instruction}"
