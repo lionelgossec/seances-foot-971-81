@@ -3,8 +3,9 @@ import * as st from './store.js';
 import { db, put, remove, getEx, getSession, exercises, sessions, uid, keys, sync } from './store.js';
 import { timing, blocks, occurrences, rulePlan, recentIds, labelDate, fromMin, toMin, isoDate, slotDur, normalizeExercise } from './logic.js';
 import { schemaSVG, mountEditor, schemaPNG } from './editor.js';
-import { hasAI, aiSession, aiExercise } from './ai.js';
+import { hasAI, aiSession, aiExercise, testAI, DEFAULT_MODELS } from './ai.js';
 
+export const APP_VERSION = '1.2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -234,9 +235,10 @@ V.reglages = () => {
 
   <div class="card stack"><b>Assistant IA (facultatif)</b><div class="mute">Sans clé, les séances sont proposées par règles à partir de ta bibliothèque. La clé reste sur cet appareil.</div>
   ${chips(['OpenAI', 'Gemini'], s.ai.provider === 'openai' ? 'OpenAI' : 'Gemini', 'provider')}
-  <input type="password" id="aikey" value="${esc(keys[s.ai.provider])}" placeholder="Clé API ${s.ai.provider === 'openai' ? 'OpenAI' : 'Gemini'}" aria-label="Clé API" autocomplete="off">
-  <label class="tl">Modèle<input type="text" id="aimodel" value="${esc(s.ai.models[s.ai.provider])}"></label>
-  <button class="btn alt sm" data-a="saveAI">Enregistrer</button></div>
+  <input type="password" id="aikey" value="${esc(keys[s.ai.provider])}" placeholder="Colle ta clé API ${s.ai.provider === 'openai' ? 'OpenAI' : 'Gemini'}" aria-label="Clé API" autocomplete="off">
+  <div class="grid2"><button class="btn sm" data-a="saveAI">Enregistrer et tester</button>${keys[s.ai.provider] ? `<button class="btn alt sm" data-a="delKey">Effacer la clé</button>` : ''}</div>
+  <details class="more"><summary>Avancé : modèle utilisé</summary><div class="mute" style="margin-bottom:6px">Inutile d'y toucher. Par défaut : ${DEFAULT_MODELS[s.ai.provider]}.</div>
+  <input type="text" id="aimodel" value="${esc(s.ai.models[s.ai.provider])}" aria-label="Modèle" autocapitalize="off" autocorrect="off" spellcheck="false"><button class="link" data-a="resetModel">Remettre le modèle par défaut</button></details></div>
 
   <div class="card stack"><b>Synchronisation ordi / téléphone</b>
   <div class="mute">État : <b>${sync.status === 'local' ? 'sur cet appareil uniquement' : esc(sync.status)}</b>${sync.user ? ' · ' + esc(sync.user.email) : ''}${sync.error ? `<br><span class="warnt">${esc(sync.error)}</span>` : ''}</div>
@@ -245,7 +247,7 @@ V.reglages = () => {
   <details class="more"><summary>Configuration Supabase</summary><input type="text" id="surl" value="${esc(st.supaConf.url)}" placeholder="URL du projet (https://xxx.supabase.co)" aria-label="URL Supabase" style="margin-bottom:8px"><input type="text" id="sanon" value="${esc(st.supaConf.anon)}" placeholder="Clé publique (anon)" aria-label="Clé anon"><button class="btn alt sm" data-a="saveSupa" style="margin-top:8px">Enregistrer</button></details></div>
 
   <div class="card stack"><b>Mes données</b><div class="grid2"><button class="btn alt sm" data-a="exportAll">Sauvegarder</button><label class="btn alt sm filebtn">Restaurer<input type="file" id="restore" accept="application/json,.json" hidden></label></div></div>
-  <p class="mute" style="text-align:center">Séances Foot · version 1.0</p>`;
+  <p class="mute" style="text-align:center">Séances Foot · version ${APP_VERSION}</p>`;
 };
 
 /* ---------- impression (PDF via « Enregistrer en PDF ») ---------- */
@@ -386,7 +388,16 @@ const A = {
   addPause: () => { const d = isoDate(new Date()); db.settings.pauses.push({ nom: 'Vacances', debut: d, fin: d }); st.setSettings({}); keep(); },
   delPause: t => { db.settings.pauses.splice(+t.dataset.i, 1); st.setSettings({}); keep(); },
   provider: t => { db.settings.ai.provider = t.dataset.v === 'OpenAI' ? 'openai' : 'gemini'; st.setSettings({}); keep(); },
-  saveAI: () => { const p = db.settings.ai.provider; keys[p] = $('#aikey').value.trim(); st.saveKeys(); db.settings.ai.models[p] = $('#aimodel').value.trim() || db.settings.ai.models[p]; st.setSettings({}); toast('Assistant IA enregistré'); },
+  saveAI: async t => {
+    const p = db.settings.ai.provider; keys[p] = $('#aikey').value.replace(/\s+/g, ''); st.saveKeys();
+    const m = $('#aimodel').value.trim(); db.settings.ai.models[p] = m || DEFAULT_MODELS[p]; st.setSettings({});
+    if (!keys[p]) { toast('Clé effacée'); return keep(); }
+    t.disabled = true; t.textContent = 'Test en cours…';
+    try { await testAI(); toast('Clé enregistrée : l\'assistant IA fonctionne ✓', true); } catch (e) { toast(e.message, true); }
+    keep();
+  },
+  delKey: () => { keys[db.settings.ai.provider] = ''; st.saveKeys(); toast('Clé effacée'); keep(); },
+  resetModel: () => { const p = db.settings.ai.provider; db.settings.ai.models[p] = DEFAULT_MODELS[p]; st.setSettings({}); toast('Modèle par défaut remis'); keep(); },
   saveSupa: async () => { st.saveSupaConf($('#surl').value, $('#sanon').value); toast('Configuration enregistrée'); await st.initSupabase(); keep(); },
   login: async () => { const em = $('#email').value.trim(); if (!em) return; try { await st.login(em); toast('Lien envoyé : ouvre-le depuis cet appareil', true); } catch (e) { toast('Erreur : ' + e.message, true); } },
   logout: () => st.logout(),
@@ -424,6 +435,7 @@ document.addEventListener('change', e => {
 });
 
 /* ---------- démarrage ---------- */
+$('#ver').textContent = 'v' + APP_VERSION;
 history.replaceState({ view: 'exercices', p: {} }, '');
 render();
 st.initSupabase();
