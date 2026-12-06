@@ -58,7 +58,10 @@ export const keys = read(KEYS, { openai: '', gemini: '' });
 export const saveKeys = () => write(KEYS, keys);
 
 /* ---------- Supabase ---------- */
-export const supaConf = read(SUPA, { url: '', anon: '' });
+// Projet Supabase de Lionel (clé publique, protégée par les règles d'accès de la base)
+const SUPA_DEFAULT = { url: 'https://uejllmtroinveuycglly.supabase.co', anon: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InVlamxsbXRyb2ludmV1eWNnbGx5Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY1NzY1NDAsImV4cCI6MjExMjE1MjU0MH0.2NQtVgzhfzEoT4d3mK8Cc9YhmVbKD8Ei44QoaN5ZM3g' };
+const savedSupa = read(SUPA, null);
+export const supaConf = savedSupa && savedSupa.url ? savedSupa : { ...SUPA_DEFAULT };
 export const sync = { client: null, user: null, status: 'local', error: '' };
 let timer = null;
 const schedule = () => { clearTimeout(timer); timer = setTimeout(() => syncNow(), 1500); };

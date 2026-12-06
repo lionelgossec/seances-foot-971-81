@@ -5,7 +5,7 @@ import { timing, blocks, occurrences, rulePlan, recentIds, labelDate, fromMin, t
 import { schemaSVG, mountEditor, schemaPNG } from './editor.js';
 import { hasAI, aiSession, aiExercise, aiConvert, aiRefine, testAI, DEFAULT_MODELS } from './ai.js';
 
-export const APP_VERSION = '1.4';
+export const APP_VERSION = '1.5';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
