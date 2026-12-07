@@ -5,7 +5,7 @@ import { timing, blocks, occurrences, rulePlan, recentIds, labelDate, fromMin, t
 import { schemaSVG, mountEditor, schemaPNG } from './editor.js';
 import { hasAI, aiSession, aiExercise, aiConvert, aiRefine, testAI, DEFAULT_MODELS } from './ai.js';
 
-export const APP_VERSION = '1.6';
+export const APP_VERSION = '1.7';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -63,28 +63,27 @@ V.exercices = () => {
     && (!q || (e.nom + ' ' + e.theme + ' ' + e.type + ' ' + e.cons).toLowerCase().includes(q))).sort((a, b) => a.nom.localeCompare(b.nom, 'fr'));
   return `<div class="row" style="gap:8px;margin-bottom:10px"><input type="search" id="q" class="sp" placeholder="Rechercher un exercice ou un thème" value="${esc(S.q)}" aria-label="Rechercher"></div>
   <div class="chips" style="margin-bottom:12px">${['Tous', 'Échauffement', 'Atelier', 'À valider'].map(t => `<button class="chip" data-a="filter" data-v="${t}" aria-pressed="${S.filter === t}">${t}${t === 'À valider' && nv ? ` <b class="badge">${nv}</b>` : ''}</button>`).join('')}</div>
-  <div class="grid2" style="margin-bottom:12px"><button class="btn alt" data-a="newEx">＋ Créer</button><button class="btn alt" data-a="iaOpen" data-v="decrire">✦ Créer avec l'IA</button></div>
-  <button class="btn alt" data-a="iaOpen" data-v="importer" style="margin-bottom:12px">✦ Importer un exercice (texte ou photo)</button>
-  ${list.length ? list.map(exCard).join('') : `<div class="card mute">${S.filter === 'À valider' ? "Rien à valider. Les exercices créés par l'IA, par la veille ou depuis Claude arrivent ici." : 'Aucun exercice ne correspond.'}</div>`}
+  <div class="actions3"><button class="btn alt" data-a="newEx">＋ Créer</button><button class="btn alt" data-a="iaOpen" data-v="decrire">✦ Créer avec l'IA</button><button class="btn alt" data-a="iaOpen" data-v="importer">✦ Importer (texte ou photo)</button></div>
+  ${list.length ? `<div class="exgrid">${list.map(exCard).join('')}</div>` : `<div class="card mute">${S.filter === 'À valider' ? "Rien à valider. Les exercices créés par l'IA, par la veille ou depuis Claude arrivent ici." : 'Aucun exercice ne correspond.'}</div>`}
   <button class="link" data-a="go" data-v="import" style="margin-top:6px">Importer un fichier JSON ›</button>`;
 };
 
 V.exercice = () => {
   const e = getEx(S.p.id); if (!e) return '<div class="card mute">Exercice introuvable.</div>';
   return `${e.statut === 'a_valider' ? `<div class="card valid"><b>À valider</b><div class="mute" style="margin:2px 0 10px">${e.source ? 'Source : ' + esc(e.source) : 'Proposé automatiquement.'}</div><div class="grid2"><button class="btn" data-a="validate" data-id="${e.id}">Ajouter à ma bibliothèque</button><button class="btn alt" data-a="reject" data-id="${e.id}">Rejeter</button></div></div>` : ''}
-  ${schemaSVG(e.sch, e.terrain, 'pitch-big')}
+  <div class="two"><div class="col-a">${schemaSVG(e.sch, e.terrain, 'pitch-big')}</div><div class="col-b">
   <div class="card"><h2 class="ttl">${esc(e.nom)}</h2><dl><dt>Type</dt><dd>${esc(e.cat)} · ${esc(e.type)}</dd><dt>Thème</dt><dd>${esc(e.theme)}</dd><dt>Durée</dt><dd>${e.duree} min</dd><dt>Joueurs</dt><dd>${esc(e.joueurs) || '—'}</dd><dt>Matériel</dt><dd>${esc(e.mat) || '—'}</dd></dl></div>
   <div class="card"><b>Organisation et consignes</b><p class="pre">${esc(e.cons) || '—'}</p></div>
   ${e.var ? `<div class="card"><b>Variantes</b><p class="pre">${esc(e.var)}</p></div>` : ''}
   <div class="grid2"><button class="btn" data-a="editEx" data-id="${e.id}">Modifier</button><button class="btn alt" data-a="dupEx" data-id="${e.id}">Dupliquer</button>
   <button class="btn alt" data-a="printEx" data-id="${e.id}">PDF / imprimer</button><button class="btn alt" data-a="pngEx" data-id="${e.id}">Image du schéma</button></div>
-  <button class="link danger" data-a="delEx" data-id="${e.id}">Supprimer l'exercice</button>`;
+  <button class="link danger" data-a="delEx" data-id="${e.id}">Supprimer l'exercice</button></div></div>`;
 };
 
 V.exedit = () => {
   const e = S.exDraft; if (!e) return '';
   const types = e.cat === 'Échauffement' ? ECH_TYPES : AT_TYPES;
-  return `<div id="editor" class="f"></div>
+  return `<div class="two"><div class="col-a sticky"><div id="editor" class="f"></div></div><div class="col-b">
   <div class="f"><label for="fnom">Nom</label><input type="text" id="fnom" data-field="nom" value="${esc(e.nom)}" placeholder="Ex. : Le loup ballon"></div>
   <div class="f"><span class="lab">Catégorie</span>${chips(['Échauffement', 'Atelier'], e.cat, 'exCat')}</div>
   <div class="f"><span class="lab">Type</span>${chips(types, e.type, 'exType')}</div>
@@ -93,7 +92,7 @@ V.exedit = () => {
   <div class="f"><label for="fm">Matériel</label><input type="text" id="fm" data-field="mat" value="${esc(e.mat)}" placeholder="Plots, ballons…"></div>
   <div class="f"><label for="fc">Organisation et consignes</label><textarea id="fc" data-field="cons" rows="5">${esc(e.cons)}</textarea></div>
   <div class="f"><label for="fv">Variantes</label><textarea id="fv" data-field="var" rows="3">${esc(e.var)}</textarea></div>
-  <button class="btn acc" data-a="saveEx">Enregistrer l'exercice</button>`;
+  <button class="btn acc" data-a="saveEx">Enregistrer l'exercice</button></div></div>`;
 };
 
 V.exia = () => {
@@ -110,14 +109,14 @@ V.exia = () => {
       <textarea id="aiph" rows="3" placeholder="${tg ? 'Facultatif : précise ce que tu veux, ou laisse vide pour une proposition adaptée' : 'Ex. : jeu de conduite avec opposition pour 8 joueurs, peu de matériel'}">${esc(ia.txt || '')}</textarea>`}
     <div style="margin-top:12px"><button class="btn" data-a="iaStart" ${busy}>${ia.busy ? 'L\'IA prépare la fiche…' : ia.mode === 'importer' ? 'Mettre au format de l\'appli' : 'Créer l\'exercice'}</button></div></div>`;
   const e = ia.ex;
-  return `${banner}${schemaSVG(e.sch, e.terrain, 'pitch-big')}
+  return `${banner}<div class="two"><div class="col-a sticky">${schemaSVG(e.sch, e.terrain, 'pitch-big')}
   <div class="card"><h2 class="ttl">${esc(e.nom)}</h2><div class="mute" style="margin:-4px 0 8px">${esc(e.cat)} · ${esc(e.type)} · ${esc(e.theme)} · ${e.duree} min · ${esc(e.joueurs)}</div>
   <p class="pre"><b>Matériel :</b> ${esc(e.mat) || '—'}</p><p class="pre"><b>Consignes :</b> ${esc(e.cons)}</p>${e.var ? `<p class="pre"><b>Variante :</b> ${esc(e.var)}</p>` : ''}</div>
-  <div class="chat">${ia.chat.map(m => `<div class="msg ${m.who}">${esc(m.text)}</div>`).join('')}${ia.busy ? '<div class="msg ai">L\'IA modifie l\'exercice…</div>' : ''}</div>
+  </div><div class="col-b"><div class="chat">${ia.chat.map(m => `<div class="msg ${m.who}">${esc(m.text)}</div>`).join('')}${ia.busy ? '<div class="msg ai">L\'IA modifie l\'exercice…</div>' : ''}</div>
   <div class="chips" style="margin:10px 0">${['Plus simple', 'Plus ludique', 'Avec opposition', 'Pour 10 enfants', 'Ajoute une variante'].map(t => `<button class="chip" data-a="iaQuick" data-v="${t}" ${busy}>${t}</button>`).join('')}</div>
   <div class="ask"><textarea id="aimsg" rows="2" placeholder="Demande une modification : ajoute un défenseur, raccourcis les consignes…" aria-label="Demande une modification"></textarea><button class="btn" data-a="iaSend" ${busy} aria-label="Envoyer">➤</button></div>
   <div class="stack" style="margin-top:14px">${tg ? `<button class="btn acc" data-a="iaUse" ${busy}>Utiliser dans la séance</button>` : `<button class="btn acc" data-a="iaSave" ${busy}>Ajouter à ma bibliothèque</button>`}
-  <div class="grid2"><button class="btn alt" data-a="iaManual" ${busy}>Ajuster à la main</button><button class="btn alt" data-a="iaReset" ${busy}>Recommencer</button></div></div>`;
+  <div class="grid2"><button class="btn alt" data-a="iaManual" ${busy}>Ajuster à la main</button><button class="btn alt" data-a="iaReset" ${busy}>Recommencer</button></div></div></div></div>`;
 };
 
 V.import = () => `<div class="card"><p style="margin-top:0">Colle ici un exercice ou une liste d'exercices au format JSON (par exemple préparés avec Claude). Ils arrivent dans « À valider ».</p>
@@ -146,10 +145,12 @@ V.demande = () => {
   const d = S.draft; if (!d) return '';
   const r = d.req, echs = exercises().filter(e => e.cat === 'Échauffement' && e.statut !== 'a_valider');
   return `<div class="card head"><b>${esc(labelDate(d.date))} · ${d.debut.replace(':', 'h')}${d.fin ? ' – ' + d.fin.replace(':', 'h') : ''}</b><div>Réglages repris de ta dernière séance. Ajuste et valide.</div></div>
+  <div class="two"><div class="col-a">
   <div class="f"><label for="txt">Ta demande ${hasAI() ? '(l\'IA en tient compte)' : '(facultatif)'}</label><textarea id="txt" rows="2" placeholder="Ex. : passe et contrôle, beaucoup de jeu">${esc(r.texte)}</textarea></div>
   <div class="grid2 f">${stepper('Enfants', 'draft.req.eff')}${stepper('Durée', 'draft.req.duree', 'min')}${stepper('Éducateurs', 'draft.req.educ')}${stepper('Ateliers', 'draft.req.at')}</div>
   <div class="f"><span class="lab">Thèmes <span class="mute">(un ou plusieurs)</span></span>${chips(themes(), r.themes, 'theme', true)}</div>
   <div class="f tog"><span><b>Match à la fin</b><br><span class="mute">${r.matchMin} min minimum</span></span>${sw(r.match, 'match', 'Match à la fin')}</div>
+  </div><div class="col-b">
   <div class="card f"><b>Échauffement collectif</b><div class="mute" style="margin-bottom:10px">Tout le groupe ensemble · ${r.eff} enfants</div>
     <div class="f">${stepper('Durée', 'draft.req.wd', 'min')}</div>
     <div class="f"><span class="lab">Type</span>${chips(ECH_TYPES, r.ech, 'ech')}</div>
@@ -159,7 +160,7 @@ V.demande = () => {
     <div class="f tog"><span><b>Doubler les ateliers</b><br><span class="mute">Chaque exercice sur 2 zones</span></span>${sw(r.dup, 'dup', 'Doubler les ateliers')}</div>
     <div class="f"><span class="lab">Matériel disponible</span>${chips(MAT, r.mat, 'mat', true)}</div>
   </details>
-  <button class="btn" data-a="propose" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Préparation…' : hasAI() ? '✦ Proposer une séance' : 'Proposer une séance'}</button>`;
+  <button class="btn" data-a="propose" ${S.busy ? 'disabled' : ''}>${S.busy ? 'Préparation…' : hasAI() ? '✦ Proposer une séance' : 'Proposer une séance'}</button></div></div>`;
 };
 
 const noteOf = (d, id) => (d.plan.notes || {})[id] || '';
@@ -188,21 +189,21 @@ function planView(d, editable) {
 
 V.proposition = () => {
   const d = S.draft; if (!d || !d.plan) return '';
-  return `${planView(d, true)}
+  return `<div class="two wide"><div class="col-a">${planView(d, true)}</div><div class="col-b sticky">
   <div class="card"><label for="notes">Notes de séance</label><textarea id="notes" rows="3" placeholder="Consignes générales, matériel à prévoir, éducateurs absents…">${esc(d.notes || '')}</textarea></div>
   <details class="more card"><summary>Groupes (coller depuis Groupes Foot)</summary><textarea id="grp" rows="5" placeholder="Groupe 1 : …">${esc(d.groupes || '')}</textarea></details>
-  <div class="stack"><button class="btn acc" data-a="saveS">Enregistrer la séance</button><button class="btn alt" data-a="back">${d._depth === 1 ? 'Annuler' : 'Modifier la demande'}</button></div>`;
+  <div class="stack"><button class="btn acc" data-a="saveS">Enregistrer la séance</button><button class="btn alt" data-a="back">${d._depth === 1 ? 'Annuler' : 'Modifier la demande'}</button></div></div></div>`;
 };
 
 V.seance = () => {
   const s = getSession(S.p.id); if (!s) return '<div class="card mute">Séance introuvable.</div>';
   return `<div class="card head"><b>${esc(labelDate(s.date))} · ${s.debut.replace(':', 'h')}${s.fin ? ' – ' + s.fin.replace(':', 'h') : ''}</b><div>${s.req.themes.join(', ') || 'Sans thème'} · ${s.req.eff} enfants · ${s.req.educ} éducateurs</div></div>
+  <div class="two wide"><div class="col-a">${planView(s, false)}</div><div class="col-b sticky">
   <button class="btn acc" data-a="terrainS" data-id="${s.id}" style="margin-bottom:12px">Mode terrain</button>
-  ${planView(s, false)}
   ${s.notes ? `<div class="card"><b>Notes de séance</b><p class="pre">${esc(s.notes)}</p></div>` : ''}
   ${s.groupes ? `<div class="card"><b>Groupes</b><p class="pre">${esc(s.groupes)}</p></div>` : ''}
   <div class="grid2"><button class="btn alt" data-a="editS" data-id="${s.id}">Modifier</button><button class="btn alt" data-a="printS" data-id="${s.id}">PDF / imprimer</button></div>
-  <button class="link danger" data-a="delS" data-id="${s.id}">Supprimer la séance</button>`;
+  <button class="link danger" data-a="delS" data-id="${s.id}">Supprimer la séance</button></div></div>`;
 };
 
 /* ---------- mode terrain : minuteur, signal à chaque changement, écran allumé ---------- */
@@ -239,17 +240,18 @@ V.terrain = () => {
   const rot = b.k === 'a' ? b.num - 1 : null;
   const kind = { tr: 'Changement de bloc', e: `Échauffement collectif · ${s.req.eff} enfants`, m: 'Match', a: `Ateliers en cours · ${n} groupes`, end: 'Bravo !' }[b.k];
   const name = x => x.k === 'a' ? `Rotation ${x.num} / ${n}` : x.nom;
-  return `<div class="terrain" id="tb"><div class="k">${kind}</div><h2>${esc(name(b))}</h2><div class="clock" id="clock">${fmt(T.left)}</div>
+  return `<div class="two"><div class="col-a"><div class="terrain" id="tb"><div class="k">${kind}</div><h2>${esc(name(b))}</h2><div class="clock" id="clock">${fmt(T.left)}</div>
   ${b.k === 'end' ? `<button class="btn" data-a="go" data-v="seances" style="margin-top:14px">Terminer</button>` : `<div class="ctr"><button class="btn" data-a="play">${T.run ? 'Pause' : 'Démarrer'}</button><button class="btn alt" data-a="skip">Suivant</button></div>`}</div>
   ${rot !== null ? `<div class="card"><b>Qui va où</b><div class="rot">${s.plan.ats.map((id, a) => `<div><span>Atelier ${a + 1}</span><b>Groupe ${((a - rot) % n + n) % n + 1}</b><em>${esc(getEx(id)?.nom || '')}</em></div>`).join('')}</div></div>` : ''}
+  </div><div class="col-b">
   ${b.k === 'a' ? s.plan.ats.map((id, a) => { const x = getEx(id); return x ? `<details class="card xd"><summary>Atelier ${a + 1} · ${esc(x.nom)}${noteOf(s, id) ? ' 📝' : ''}</summary><p class="pre">${esc(x.cons)}</p>${noteBox(s, id, false)}</details>` : ''; }).join('') : e ? `<div class="card"><b>Consignes</b><p class="pre">${esc(e.cons)}</p>${noteBox(s, e.id, false)}</div>` : ''}
   ${s.notes ? `<div class="card"><b>Notes de séance</b><p class="pre">${esc(s.notes)}</p></div>` : ''}
-  <h2 class="h2">Ensuite</h2><ul class="next">${bl.slice(T.i + 1).filter(x => x.k !== 'tr').map(x => `<li><b>${fromMin(toMin(s.debut) + x.start)}</b><span>${esc(name(x))} · ${x.dur} min</span></li>`).join('') || '<li>Fin de séance</li>'}</ul>`;
+  <h2 class="h2">Ensuite</h2><ul class="next">${bl.slice(T.i + 1).filter(x => x.k !== 'tr').map(x => `<li><b>${fromMin(toMin(s.debut) + x.start)}</b><span>${esc(name(x))} · ${x.dur} min</span></li>`).join('') || '<li>Fin de séance</li>'}</ul></div></div>`;
 };
 
 V.reglages = () => {
   const s = db.settings;
-  return `<div class="card stack"><b>Créneaux d'entraînement</b><div class="mute">Les prochaines séances sont créées à partir de ces créneaux.</div>
+  return `<div class="setgrid"><div class="card stack"><b>Créneaux d'entraînement</b><div class="mute">Les prochaines séances sont créées à partir de ces créneaux.</div>
   ${s.slots.map((o, i) => `<div class="slot"><div class="grid2"><select data-slot="${i}" data-k="jour" aria-label="Jour">${JOURS.map((j, k) => `<option value="${k}"${Number(o.jour) === k ? ' selected' : ''}>${j}</option>`).join('')}</select>
     <select data-slot="${i}" data-k="freq" aria-label="Récurrence"><option value="1"${Number(o.freq) === 1 ? ' selected' : ''}>Chaque semaine</option><option value="2"${Number(o.freq) === 2 ? ' selected' : ''}>Toutes les 2 sem.</option></select></div>
     <div class="grid2" style="margin-top:8px"><label class="tl">Début<input type="time" data-slot="${i}" data-k="debut" value="${o.debut}"></label><label class="tl">Fin<input type="time" data-slot="${i}" data-k="fin" value="${o.fin}"></label></div>
@@ -278,7 +280,7 @@ V.reglages = () => {
   <details class="more"><summary>Configuration Supabase</summary><input type="text" id="surl" value="${esc(st.supaConf.url)}" placeholder="URL du projet (https://xxx.supabase.co)" aria-label="URL Supabase" style="margin-bottom:8px"><input type="text" id="sanon" value="${esc(st.supaConf.anon)}" placeholder="Clé publique (anon)" aria-label="Clé anon"><button class="btn alt sm" data-a="saveSupa" style="margin-top:8px">Enregistrer</button></details></div>
 
   <div class="card stack"><b>Mes données</b><div class="grid2"><button class="btn alt sm" data-a="exportAll">Sauvegarder</button><label class="btn alt sm filebtn">Restaurer<input type="file" id="restore" accept="application/json,.json" hidden></label></div></div>
-  <p class="mute" style="text-align:center">Séances Foot · version ${APP_VERSION}</p>`;
+  </div><p class="mute" style="text-align:center">Séances Foot · version ${APP_VERSION}</p>`;
 };
 
 /* ---------- impression (PDF via « Enregistrer en PDF ») ---------- */
@@ -345,7 +347,7 @@ function picker(cat, onPick, exclude = [], onAI) {
 /* ---------- rendu ---------- */
 function render() {
   const v = S.view;
-  $('#view').innerHTML = (V[v] || V.exercices)();
+  $('#view').innerHTML = (V[v] || V.exercices)(); $('#view').dataset.view = v;
   $('#title').textContent = TITLES[v] || '';
   $('#back').hidden = TABS.includes(v);
   $('#fab').hidden = !['exercices', 'seances'].includes(v);
