@@ -25,18 +25,28 @@ export function schemaSVG(sch = [], terrain = 'demi', cls = '', label = 'Schéma
   return `<svg viewBox="0 0 100 64" class="${cls}" role="img" aria-label="${label}" xmlns="http://www.w3.org/2000/svg"><defs><marker id="ah${id}" viewBox="0 0 6 6" refX="5" refY="3" markerWidth="4" markerHeight="4" orient="auto"><path d="M0 0L6 3L0 6Z" fill="#fff"/></marker></defs>${field(terrain)}<g>${sch.map((o, i) => item(o, i, id)).join('')}</g></svg>`;
 }
 
+const SW = (body) => `<svg viewBox="0 0 28 16" width="28" height="16" aria-hidden="true">${body}</svg>`;
 const TOOLS = [
-  ['move', 'Déplacer'], ['j-a', 'Joueur', '#e6f53d'], ['j-b', 'Adversaire', '#ff6a3d'], ['p', 'Plot', '#ff9a1f'], ['b', 'Ballon', '#fff'], ['g', 'But'],
-  ['f-course', 'Course'], ['f-passe', 'Passe'], ['f-conduite', 'Conduite'], ['erase', 'Gomme']
+  ['j-a', 'Joueur', SW('<circle cx="14" cy="8" r="6" fill="#e6f53d" stroke="#0b2a16" stroke-width="1.5"/>')],
+  ['j-b', 'Adversaire', SW('<circle cx="14" cy="8" r="6" fill="#ff6a3d" stroke="#0b2a16" stroke-width="1.5"/>')],
+  ['p', 'Plot', SW('<path d="M14 2l6 11H8z" fill="#ff9a1f" stroke="#7a3f00" stroke-width="1"/>')],
+  ['b', 'Ballon', SW('<circle cx="14" cy="8" r="5" fill="#fff" stroke="#0b2a16" stroke-width="1.5"/>')],
+  ['g', 'But', SW('<rect x="5" y="4" width="18" height="8" fill="none" stroke="currentColor" stroke-width="2"/>')]
 ];
+const ARROWS = [
+  ['f-course', 'Course', '4 3'], ['f-passe', 'Passe', ''], ['f-conduite', 'Conduite', '1.5 2.5']
+].map(([k, n, d]) => [k, n, SW(`<path d="M2 8h20" stroke="currentColor" stroke-width="2.2" ${d ? `stroke-dasharray="${d}"` : ''}/><path d="M20 3l6 5-6 5z" fill="currentColor"/>`)]);
+const ACTS = [['move', 'Déplacer'], ['erase', 'Gomme']];
 
 /* Éditeur : ex.sch et ex.terrain sont modifiés en place */
 export function mountEditor(root, ex, onChange = () => {}) {
   let tool = 'j-a', hist = [], drag = null;
   const snap = () => { hist.push(JSON.stringify(ex.sch)); if (hist.length > 50) hist.shift(); };
-  root.innerHTML = `<div class="ed-field"></div>
-    <div class="ed-tools" role="toolbar" aria-label="Outils du schéma">${TOOLS.map(([k, n, c]) => `<button type="button" data-tool="${k}" aria-pressed="${k === tool}">${c ? `<i style="background:${c}"></i>` : ''}${n}</button>`).join('')}</div>
-    <div class="ed-tools"><button type="button" data-act="undo">↶ Annuler</button><button type="button" data-act="clear">Tout effacer</button><button type="button" data-act="terrain">${ex.terrain === 'entier' ? 'Demi-terrain' : 'Terrain entier'}</button></div>`;
+  const btn = ([k, n, icon]) => `<button type="button" data-tool="${k}" aria-pressed="${k === tool}">${icon || ''}${n}</button>`;
+  root.innerHTML = `<p class="ed-hint">Choisis un élément puis touche le terrain pour le placer. Pour une flèche, glisse du départ à l'arrivée.</p><div class="ed-field"></div>
+    <div class="ed-tools" role="toolbar" aria-label="Éléments"><span class="ed-lab">Placer</span>${TOOLS.map(btn).join('')}</div>
+    <div class="ed-tools" role="toolbar" aria-label="Flèches"><span class="ed-lab">Tracer</span>${ARROWS.map(btn).join('')}</div>
+    <div class="ed-tools" role="toolbar" aria-label="Actions">${ACTS.map(btn).join('')}<button type="button" data-act="undo">Annuler</button><button type="button" data-act="clear">Tout effacer</button><button type="button" data-act="terrain">${ex.terrain === 'entier' ? 'Demi-terrain' : 'Terrain entier'}</button></div>`;
   const box = root.querySelector('.ed-field');
   const draw = () => { box.innerHTML = schemaSVG(ex.sch, ex.terrain, 'ed-svg', 'Schéma en cours de modification'); };
   draw();
