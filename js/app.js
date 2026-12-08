@@ -7,7 +7,7 @@ import { hasAI, aiSession, aiExercise, aiConvert, aiRefine, testAI, DEFAULT_MODE
 import { ic } from './icons.js';
 import * as TR from './terrain.js';
 
-export const APP_VERSION = '1.8';
+export const APP_VERSION = '1.9';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -27,6 +27,15 @@ const toValidate = () => exercises().filter(e => e.statut === 'a_valider');
 /* Un exercice supprimé reste lisible dans les séances qui l'utilisent */
 const getEx = id => db.exercises.find(e => e.id === id && !e.deleted);
 const exAny = id => db.exercises.find(e => e.id === id);
+/* Éducateurs : un par atelier, repris de la liste des Réglages */
+const educList = () => db.settings.educs || [];
+const educOf = (d, id) => ((d.plan && d.plan.educs) || {})[id] || '';
+function assignEducs(plan) {
+  const list = educList(), cur = plan.educs || {}, used = new Set(plan.ats.map(id => cur[id]).filter(Boolean)), out = {};
+  let k = 0;
+  plan.ats.forEach(id => { if (cur[id]) out[id] = cur[id]; else { while (k < list.length && used.has(list[k])) k++; if (k < list.length) { out[id] = list[k]; used.add(list[k]); k++; } } });
+  plan.educs = out; return plan;
+}
 const usedIn = id => sessions().filter(s => s.plan && (s.plan.echId === id || s.plan.ats.includes(id))).length;
 
 /* ---------- brouillons gardés sur l'appareil ---------- */
@@ -255,11 +264,14 @@ function planView(d, editable) {
     const kind = x.k === 'e' ? 'Échauffement collectif' : x.k === 'm' ? 'Match' : (r.dup ? `Atelier ${x.num} × 2 zones` : `Atelier ${x.num}`);
     return `<div class="blk ${x.k}"><div class="t">${fromMin(hh + x.start)}</div><div class="b"><div class="row bhead"><div class="sp"><span class="kind">${kind}</span><h3>${esc(x.nom)}</h3><div class="mute">${x.dur} min${x.k === 'e' ? ` · ${r.eff} enfants` : ''}${e ? ' · ' + esc(e.theme) : ''}${e && e.statut === 'a_valider' ? ' · <b class="warnt">nouveau</b>' : ''}${e && e.deleted ? ' · <b class="warnt">supprimé de la bibliothèque</b>' : ''}</div></div>
     ${editable && x.k !== 'm' ? `<button class="btn alt sm" data-a="swap" data-k="${x.k}" data-id="${x.id}">Changer</button><button class="iconbtn" data-a="tools" data-id="${x.id}" aria-expanded="${open}" aria-label="Plus d'actions pour ${esc(x.nom)}">${ic('more')}</button>` : ''}</div>
+    ${x.k === 'a' ? (editable ? `<label class="educf"><span>Éducateur</span><input class="educin" list="educlist" data-id="${x.id}" value="${esc(educOf(d, x.id))}" placeholder="Qui anime cet atelier ?" autocomplete="off"></label>`
+      : educOf(d, x.id) ? `<p class="educp">${ic('people')}<span>Avec <b>${esc(educOf(d, x.id))}</b></span></p>` : '') : ''}
     ${open ? `<div class="toolsrow">${x.k === 'a' ? `<button class="iconbtn" data-a="moveAt" data-i="${x.num - 1}" data-d="-1" aria-label="Monter" ${x.num === 1 ? 'disabled' : ''}>${ic('up')}</button><button class="iconbtn" data-a="moveAt" data-i="${x.num - 1}" data-d="1" aria-label="Descendre" ${x.num === n ? 'disabled' : ''}>${ic('down')}</button>` : ''}
       <label class="notef"><span class="vh">Note pour ${esc(x.nom)}</span><textarea class="bnote" data-id="${x.id}" rows="2" placeholder="Note : terrain 2, insister sur le pied faible…">${esc(note)}</textarea></label>
       ${x.k === 'a' ? `<button class="link danger" data-a="delAt" data-i="${x.num - 1}">${ic('trash')}Retirer l'atelier</button>` : ''}</div>`
       : note ? `<p class="note">${ic('note')}<span>${esc(note)}</span></p>` : ''}
     ${det(e)}</div></div>`; })()).join('')}</div>
+  ${editable ? `<datalist id="educlist">${educList().map(n => `<option value="${esc(n)}">`).join('')}</datalist>` : ''}
   ${editable ? `<button class="btn alt sm" data-a="addAt" style="margin:4px 0 12px">${ic('plus')}Ajouter un atelier</button>` : ''}`;
 }
 
@@ -325,8 +337,9 @@ TR.mediaHandlers({ play: () => S.view === 'terrain' && !T.run && A.play(), pause
 
 function quiVaOu(s, r, title) {
   const n = s.plan.ats.length, g = TR.parseGroups(s.groupes);
-  return `<div class="card rotcard"><h3 class="ct">${title}</h3><div class="rot" role="table" aria-label="${title}"><div class="rh" role="row"><span role="columnheader">Atelier</span><span role="columnheader">Groupe</span><span role="columnheader">Exercice</span></div>
-  ${s.plan.ats.map((id, a) => { const grp = ((a - r) % n + n) % n + 1; return `<div class="rr" role="row"><span role="cell">${a + 1}</span><span role="cell"><b>Groupe ${grp}</b>${g[grp] ? `<small>${esc(g[grp])}</small>` : ''}</span><span role="cell">${esc(exAny(id)?.nom || '')}</span></div>`; }).join('')}</div></div>`;
+  const rows = s.plan.ats.map((id, a) => ({ a, id, grp: ((a - r) % n + n) % n + 1 })).sort((x, y) => x.grp - y.grp);
+  return `<div class="card rotcard"><h3 class="ct">${title}</h3><div class="rot" role="table" aria-label="${title}"><div class="rh" role="row"><span role="columnheader">Groupe</span><span role="columnheader"></span><span role="columnheader">Va avec</span></div>
+  ${rows.map(({ a, id, grp }) => { const ed = educOf(s, id); return `<div class="rr" role="row"><span role="cell"><b>Groupe ${grp}</b>${g[grp] ? `<small>${esc(g[grp])}</small>` : ''}</span><span role="cell" class="arr" aria-hidden="true">→</span><span role="cell"><b class="ed">${ed ? esc(ed) : `Atelier ${a + 1}`}</b><small>${ed ? `Atelier ${a + 1} · ` : ''}${esc(exAny(id)?.nom || '')}</small></span></div>`; }).join('')}</div></div>`;
 }
 
 V.terrain = () => {
@@ -343,7 +356,7 @@ V.terrain = () => {
   <div class="ctr2"><button class="tbtn" data-a="prevBlock" ${T.i ? '' : 'disabled'}>${ic('prev')}Précédent</button><button class="tbtn" data-a="addMin">${ic('addmin')}+1 min</button><button class="tbtn" data-a="lockT">${ic('hand')}Verrouiller</button></div>`}</div>
   ${rotNow}
   </div><div class="col-b">
-  ${b.k === 'a' ? s.plan.ats.map((id, a) => { const x = exAny(id); return x ? `<details class="card xd"><summary>Atelier ${a + 1} · ${esc(x.nom)}${noteOf(s, id) ? ` ${ic('note', 'avec note')}` : ''}</summary><p class="pre">${esc(x.cons)}</p>${noteOf(s, id) ? `<p class="note">${ic('note')}<span>${esc(noteOf(s, id))}</span></p>` : ''}</details>` : ''; }).join('')
+  ${b.k === 'a' ? s.plan.ats.map((id, a) => { const x = exAny(id); return x ? `<details class="card xd"><summary>Atelier ${a + 1}${educOf(s, id) ? ` · ${esc(educOf(s, id))}` : ''} · ${esc(x.nom)}${noteOf(s, id) ? ` ${ic('note', 'avec note')}` : ''}</summary><p class="pre">${esc(x.cons)}</p>${noteOf(s, id) ? `<p class="note">${ic('note')}<span>${esc(noteOf(s, id))}</span></p>` : ''}</details>` : ''; }).join('')
       : e ? `<div class="card"><h3 class="ct">Consignes</h3><p class="pre">${esc(e.cons)}</p>${noteOf(s, e.id) ? `<p class="note">${ic('note')}<span>${esc(noteOf(s, e.id))}</span></p>` : ''}</div>` : ''}
   ${s.groupes && !Object.keys(TR.parseGroups(s.groupes)).length ? `<details class="card xd"><summary>Groupes</summary><p class="pre">${esc(s.groupes)}</p></details>` : ''}
   ${s.notes ? `<div class="card"><h3 class="ct">Notes de séance</h3><p class="pre">${esc(s.notes)}</p></div>` : ''}
@@ -366,6 +379,10 @@ V.reglages = () => {
   <div class="card stack"><h3 class="ct">Périodes sans entraînement</h3><div class="mute">Vacances, trêve… Aucune séance n'est proposée sur ces dates.</div>
   ${s.pauses.map((p, i) => `<div class="slot"><input type="text" data-pause="${i}" data-k="nom" value="${esc(p.nom)}" aria-label="Nom de la période ${i + 1}"><div class="grid2" style="margin-top:8px"><label class="tl">Du<input type="date" data-pause="${i}" data-k="debut" value="${p.debut}"></label><label class="tl">Au<input type="date" data-pause="${i}" data-k="fin" value="${p.fin}"></label></div><button class="link danger" data-a="delPause" data-i="${i}">${ic('trash')}Supprimer</button></div>`).join('')}
   <button class="btn alt sm" data-a="addPause">${ic('plus')}Ajouter une période</button></div>
+
+  <div class="card stack"><h3 class="ct">Mes éducateurs</h3><div class="mute">Ils sont répartis automatiquement sur les ateliers de chaque séance. Tu peux changer ensuite.</div>
+  <div class="chips">${educList().map((n, i) => `<span class="chip educchip">${esc(n)}<button class="xbtn" data-a="delEduc" data-i="${i}" aria-label="Retirer ${esc(n)}">${ic('close')}</button></span>`).join('') || '<span class="mute">Aucun éducateur pour l’instant.</span>'}</div>
+  <div class="ask"><label for="neweduc" class="vh">Prénom de l'éducateur</label><input type="text" id="neweduc" placeholder="Prénom (ex. : Julien)" autocomplete="off"><button class="btn" data-a="addEduc" aria-label="Ajouter l'éducateur">${ic('plus')}</button></div></div>
 
   <div class="card stack"><h3 class="ct">Valeurs par défaut</h3>
   <div class="grid2">${stepper('Enfants', 'settings.defaults.eff')}${stepper('Éducateurs', 'settings.defaults.educ')}${stepper('Ateliers', 'settings.defaults.at')}${stepper('Échauffement', 'settings.defaults.wd', 'min')}${stepper('Transition', 'settings.defaults.trans', 'min')}${stepper('Match mini', 'settings.defaults.matchMin', 'min')}</div>
@@ -399,7 +416,7 @@ const printEx = e => `<article class="pex"><h1>${esc(e.nom)}</h1><p class="pm">$
 function printSession(s) {
   const b = blocks(s.req, s.plan, exAny);
   printHTML(`<h1>Séance du ${esc(labelDate(s.date))} · ${s.debut.replace(':', 'h')}</h1><p class="pm">${s.req.eff} enfants · ${s.req.educ} éducateurs · ${themesOf(s).join(', ')}</p>
-  <table><tbody>${b.list.map(x => `<tr class="${x.k}"><td>${fromMin(toMin(s.debut) + x.start)}</td><td>${esc(x.nom)}</td><td>${x.dur} min</td></tr>`).join('')}</tbody></table>
+  <table><tbody>${b.list.map(x => `<tr class="${x.k}"><td>${fromMin(toMin(s.debut) + x.start)}</td><td>${esc(x.nom)}${x.k === 'a' && educOf(s, x.id) ? ` · avec ${esc(educOf(s, x.id))}` : ''}</td><td>${x.dur} min</td></tr>`).join('')}</tbody></table>
   ${s.notes ? `<p class="pre"><b>Notes :</b> ${esc(s.notes)}</p>` : ''}${[s.plan.echId, ...s.plan.ats].map(exAny).filter(Boolean).map(e => printEx(e) + (noteOf(s, e.id) ? `<p class="pre"><b>Note :</b> ${esc(noteOf(s, e.id))}</p>` : '')).join('')}${s.groupes ? `<h2>Groupes</h2><p class="pre">${esc(s.groupes)}</p>` : ''}`);
 }
 async function saveFile(file) {
@@ -435,7 +452,7 @@ async function propose() {
     } catch (e) { toast('L\'IA n\'a pas répondu (' + plain(e) + '). Proposition faite à partir de ta bibliothèque.', { long: true }); d.plan = rulePlan(r, exercises(), rec); }
     S.busy = '';
   } else d.plan = rulePlan(r, exercises(), rec);
-  saveDrafts(); go('proposition');
+  assignEducs(d.plan); saveDrafts(); go('proposition');
 }
 
 /* ---------- sélecteurs ---------- */
@@ -558,15 +575,15 @@ const A = {
   tools: t => { S.tools = S.tools === t.dataset.id ? null : t.dataset.id; keep(); },
   swap: t => { const d = S.draft, k = t.dataset.k, old = t.dataset.id, cat = k === 'e' ? 'Échauffement' : 'Atelier';
     const ai = () => iaForSlot({ mode: 'replace', k, oldId: old, cat });
-    if (k === 'e') picker(cat, id => { d.plan.echId = id; keep(); }, [d.plan.echId], ai); else picker(cat, id => { d.plan.ats[d.plan.ats.indexOf(old)] = id; keep(); }, d.plan.ats, ai); },
+    if (k === 'e') picker(cat, id => { d.plan.echId = id; keep(); }, [d.plan.echId], ai); else picker(cat, id => { d.plan.ats[d.plan.ats.indexOf(old)] = id; moveEduc(d.plan, old, id); keep(); }, d.plan.ats, ai); },
   moveAt: t => { const a = S.draft.plan.ats, i = +t.dataset.i, j = i + +t.dataset.d; [a[i], a[j]] = [a[j], a[i]]; keep(); },
   delAt: t => { const d = S.draft, i = +t.dataset.i, id = d.plan.ats[i]; d.plan.ats.splice(i, 1); d.req.at = d.plan.ats.length; S.tools = null; keep();
     toast('Atelier retiré', { undo: () => { d.plan.ats.splice(i, 0, id); d.req.at = d.plan.ats.length; keep(); } }); },
-  addAt: () => picker('Atelier', id => { S.draft.plan.ats.push(id); S.draft.req.at = S.draft.plan.ats.length; keep(); }, S.draft.plan.ats, () => iaForSlot({ mode: 'add', k: 'a', cat: 'Atelier' })),
+  addAt: () => picker('Atelier', id => { S.draft.plan.ats.push(id); S.draft.req.at = S.draft.plan.ats.length; assignEducs(S.draft.plan); keep(); }, S.draft.plan.ats, () => iaForSlot({ mode: 'add', k: 'a', cat: 'Atelier' })),
   iaUse: () => {
     const tg = S.ia.target, d = S.draft, e = { ...S.ia.ex, cat: tg.cat, statut: 'valide', source: S.ia.ex.source || 'IA' };
     put('exercises', e);
-    if (d && d.plan) { if (tg.mode === 'add') { d.plan.ats.push(e.id); d.req.at = d.plan.ats.length; } else if (tg.k === 'e') d.plan.echId = e.id; else d.plan.ats[d.plan.ats.indexOf(tg.oldId)] = e.id; }
+    if (d && d.plan) { if (tg.mode === 'add') { d.plan.ats.push(e.id); d.req.at = d.plan.ats.length; assignEducs(d.plan); } else if (tg.k === 'e') d.plan.echId = e.id; else { d.plan.ats[d.plan.ats.indexOf(tg.oldId)] = e.id; moveEduc(d.plan, tg.oldId, e.id); } }
     S.ia = iaInit(); saveDrafts(); toast('Exercice placé dans la séance et ajouté à ta bibliothèque', { long: true }); history.back();
   },
   saveS: () => { const d = S.draft, g = $('#grp'); if (g) d.groupes = g.value; const rec = put('sessions', { id: d.id || uid(), date: d.date, debut: d.debut, fin: d.fin, req: d.req, plan: d.plan, groupes: d.groupes, notes: d.notes || '', explication: d.explication || '' }); S.draft = null; S.tools = null; saveDrafts(); toast('Séance enregistrée'); const depth = d._depth || 1; S.after = { view: 'seance', p: { id: rec.id } }; history.go(-depth); },
@@ -588,6 +605,8 @@ const A = {
   restartT: () => confirmBox('Recommencer la séance depuis le début ?', () => { T.run = false; clearInterval(T.h); T.h = null; TR.clear(); setBlock(0, false); }, { yes: 'Recommencer' }),
   endTerrain: () => { TR.clear(); TR.lockScreen(false); go('seance', { id: T.sid }, true); T.sid = null; },
 
+  addEduc: () => { const el = $('#neweduc'), v = el.value.trim(); if (!v) { el.focus(); return; } const l = educList(); if (!l.includes(v)) st.setSettings({ educs: [...l, v] }); keep(); const n = $('#neweduc'); if (n) n.focus(); },
+  delEduc: t => { const l = [...educList()], i = +t.dataset.i, v = l[i]; l.splice(i, 1); st.setSettings({ educs: l }); keep(); toast(v + ' retiré', { undo: () => { const m = [...educList()]; m.splice(i, 0, v); st.setSettings({ educs: m }); keep(); } }); },
   addSlot: () => { db.settings.slots.push({ jour: 3, debut: '18:00', fin: '19:30', freq: 1, match: true }); st.setSettings({}); keep(); },
   delSlot: t => { const i = +t.dataset.i, o = db.settings.slots[i]; db.settings.slots.splice(i, 1); st.setSettings({}); keep(); toast('Créneau supprimé', { undo: () => { db.settings.slots.splice(i, 0, o); st.setSettings({}); keep(); } }); },
   slotMatch: t => { const o = db.settings.slots[+t.dataset.i]; o.match = !o.match; st.setSettings({}); keep(); },
@@ -613,6 +632,7 @@ const A = {
   exportAll: () => saveFile(new File([st.exportAll()], 'seances-foot-sauvegarde-' + isoDate(new Date()) + '.json', { type: 'application/json' }))
 };
 function keepForm() { const tx = $('#txt'); if (tx && S.draft) S.draft.req.texte = tx.value; const m = document.querySelector('details.more'); S.moreOpen = m ? m.open : false; keep(); }
+function moveEduc(plan, from, to) { if (plan.educs && plan.educs[from]) { plan.educs[to] = plan.educs[from]; delete plan.educs[from]; } }
 function iaForSlot(target) { S.ia = iaInit('decrire'); S.ia.target = target; go('exia'); }
 function slotContext(tg) {
   const d = S.draft; if (!d || !tg) return '';
@@ -655,6 +675,7 @@ document.addEventListener('keydown', e => {
   const tag = (e.target.tagName || '').toLowerCase(), typing = ['input', 'textarea', 'select'].includes(tag);
   if (e.key === '/' && !typing && S.view === 'exercices') { e.preventDefault(); $('#q').focus(); }
   if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'aimsg') { e.preventDefault(); A.iaSend(); }
+  if (e.key === 'Enter' && e.target.id === 'neweduc') { e.preventDefault(); A.addEduc(); }
   if (S.view === 'terrain' && !typing && !T.locked && !document.querySelector('dialog[open]')) { if (e.key === ' ') { e.preventDefault(); A.play(); } if (e.key === 'ArrowRight') A.skip(); if (e.key === 'ArrowLeft') A.prevBlock(); }
 });
 document.addEventListener('input', e => {
@@ -664,6 +685,7 @@ document.addEventListener('input', e => {
   if (t.classList.contains('bnote') && S.draft) { S.draft.plan.notes = { ...(S.draft.plan.notes || {}), [t.dataset.id]: t.value }; saveDrafts(); }
   if (t.id === 'notes' && S.draft) { S.draft.notes = t.value; saveDrafts(); }
   if (t.id === 'grp' && S.draft) { S.draft.groupes = t.value; saveDrafts(); }
+  if (t.classList.contains('educin') && S.draft) { S.draft.plan.educs = { ...(S.draft.plan.educs || {}), [t.dataset.id]: t.value.trim() }; saveDrafts(); }
   if (t.id === 'txt' && S.draft) { S.draft.req.texte = t.value; saveDrafts(); }
   if (t.id === 'imp') { $('#imperr').textContent = ''; t.removeAttribute('aria-invalid'); }
 });
@@ -671,6 +693,7 @@ document.addEventListener('change', e => {
   const t = e.target, d = t.dataset;
   if (t.classList.contains('num') && d.path) { const v = parseInt(t.value, 10); if (!isNaN(v)) setPath(d.path, v); else if (d.path.endsWith('.dat')) setPath(d.path, 0); if (d.path.startsWith('draft')) keepForm(); else keep(); return; }
   if (t.id === 'echSel') { S.draft.req.echId = t.value; saveDrafts(); return; }
+  if (t.classList.contains('educin')) { const v = t.value.trim(), l = educList(); if (v && !l.includes(v)) st.setSettings({ educs: [...l, v] }); return; }
   if (d.slot !== undefined) { const o = db.settings.slots[+d.slot]; o[d.k] = ['debut', 'fin'].includes(d.k) ? t.value : Number(t.value); st.setSettings({}); keep(); return; }
   if (d.pause !== undefined) { db.settings.pauses[+d.pause][d.k] = t.value; st.setSettings({}); return; }
   if (t.id === 'aiimg' && t.files[0]) { const tx = $('#aitxt'); if (tx) S.ia.txt = tx.value; readImage(t.files[0]).then(d => { S.ia.img = d; keep(); }).catch(() => toast('Cette photo n\'a pas pu être lue')); return; }
