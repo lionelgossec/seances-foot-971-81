@@ -7,7 +7,7 @@ import { hasAI, aiSession, aiExercise, aiConvert, aiRefine, testAI, DEFAULT_MODE
 import { ic } from './icons.js';
 import * as TR from './terrain.js';
 
-export const APP_VERSION = '2.0';
+export const APP_VERSION = '2.1';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -210,7 +210,7 @@ V.seances = () => {
   ${oc.length ? oc.map((o, i) => { const s = find(o), isDraft = dr && dr.date === o.date && dr.debut === o.debut; return `<div class="card${i === 0 ? ' next1' : ''}"><div class="row"><div class="sp"><b>${esc(labelDate(o.date))} · <span class="nw">${o.debut.replace(':', 'h')} – ${o.fin.replace(':', 'h')}</span></b><div class="mute">${o.duree} min · ${o.match ? 'avec match' : 'sans match'} · ${s ? '<b class="ok">prête</b>' : isDraft ? '<b class="warnt">brouillon en cours</b>' : 'à préparer'}</div></div></div>
     <div style="margin-top:10px">${s ? `<div class="grid2"><button class="btn alt" data-a="openS" data-id="${s.id}">Ouvrir</button>${fieldBtn(s)}</div>`
       : isDraft ? `<div class="grid2"><button class="btn acc" data-a="resumeDraft">Reprendre</button><button class="btn alt" data-a="dropDraft">Repartir de zéro</button></div>`
-        : `<button class="btn ${i === 0 ? 'acc' : 'alt sm'}" data-a="prep" data-i="${i}">Préparer</button>`}</div></div>`; }).join('')
+        : `<div class="row"><button class="btn ${i === 0 ? 'acc' : 'alt'} sm" data-a="prep" data-i="${i}">Préparer</button><button class="link" data-a="cancelOcc" data-i="${i}">Pas d'entraînement ce jour-là</button></div>`}</div></div>`; }).join('')
     : `<div class="card mute">Aucun créneau à venir. Ajoute tes créneaux dans Réglages.</div>`}
   ${futureLoose.map(s => `<div class="card"><div class="row"><div class="sp"><b>${esc(labelDate(s.date))} · ${s.debut.replace(':', 'h')}</b><div class="mute">Séance hors créneau · prête</div></div><button class="btn alt sm" data-a="openS" data-id="${s.id}">Ouvrir</button></div></div>`).join('')}
   <div class="row"><button class="link" data-a="go" data-v="reglages">Gérer les créneaux ›</button><span class="sp"></span><button class="link" data-a="fab">${ic('plus')}Séance hors créneau</button></div>
@@ -594,6 +594,12 @@ const A = {
   prep: t => { const o = occurrences(db.settings.slots, db.settings.pauses, new Date(), 28, 4)[+t.dataset.i]; S.draft = newDraft(o); S.draft._depth = 2; saveDrafts(); go('demande'); },
   fab: () => { const nowD = new Date(); S.draft = newDraft({ date: isoDate(nowD), debut: fromMin(nowD.getHours() * 60 + nowD.getMinutes()).replace('h', ':'), duree: 75, match: true }); S.draft._depth = 2; saveDrafts(); go('demande'); },
   resumeDraft: () => { S.draft._depth = S.draft.plan ? 1 : 2; go(S.draft.plan ? 'proposition' : 'demande'); },
+  cancelOcc: t => {
+    const o = occurrences(db.settings.slots, db.settings.pauses, new Date(), 28, 4)[+t.dataset.i]; if (!o) return;
+    const p = { nom: 'Pas d\'entraînement', debut: o.date, fin: o.date };
+    st.setSettings({ pauses: [...db.settings.pauses, p] }); keep();
+    toast(labelDate(o.date) + ' : pas d\'entraînement', { undo: () => { st.setSettings({ pauses: db.settings.pauses.filter(x => x !== p) }); keep(); } });
+  },
   dropDraft: () => { const keepD = S.draft; S.draft = null; saveDrafts(); keep(); toast('Brouillon effacé', { undo: () => { S.draft = keepD; saveDrafts(); keep(); } }); },
   redo: t => {
     const old = getSession(t.dataset.id), o = occurrences(db.settings.slots, db.settings.pauses, new Date(), 28, 1)[0], nowD = new Date();
