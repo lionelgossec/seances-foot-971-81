@@ -264,3 +264,11 @@ body.locked .top{pointer-events:none}
 .educp{display:flex;align-items:center;gap:8px;margin:8px 0 0;font-size:16px}.educp .ic{color:var(--link)}
 .educchip{display:inline-flex;align-items:center;gap:4px;padding-right:2px;cursor:default}
 .xbtn{border:0;background:none;color:var(--mute);width:40px;height:40px;display:inline-flex;align-items:center;justify-content:center;border-radius:99px}.xbtn .ic{width:16px;height:16px}
+
+/* v2.0 : horaire réel et signaux */
+.sched{margin-top:4px;font-weight:600;font-size:16px}
+.ctr.one{grid-template-columns:minmax(0,1fr)}
+.soundon{display:flex;align-items:center;gap:10px;width:100%;border:0;border-radius:14px;background:var(--warn);color:#fff;font-weight:700;font-size:16px;min-height:56px;padding:10px 14px;margin-bottom:12px;text-align:left}
+body.alarm::after{content:"";position:fixed;inset:0;z-index:25;pointer-events:none;border:14px solid var(--acc);animation:alarm .5s steps(2) infinite}
+@keyframes alarm{50%{border-color:#ff6a3d;background:rgba(230,245,61,.18)}}
+@media (prefers-reduced-motion:reduce){body.alarm::after{animation:none}}

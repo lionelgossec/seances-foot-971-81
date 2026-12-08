@@ -1,5 +1,5 @@
 // Fonctionnement hors ligne : l'appli est gardée en cache, les données sont sur l'appareil
-const CACHE = 'seances-foot-v1.9';
+const CACHE = 'seances-foot-v2.0';
 const SHELL = ['./', 'index.html', 'css/app.css', 'js/app.js', 'js/store.js', 'js/logic.js', 'js/editor.js', 'js/ai.js', 'js/seed.js', 'js/icons.js', 'js/terrain.js', 'manifest.webmanifest', 'icons/icon-192.png', 'icons/icon-512.png'];
 const EXTRA = ['https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/+esm'];
 

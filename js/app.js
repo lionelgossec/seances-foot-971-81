@@ -7,7 +7,7 @@ import { hasAI, aiSession, aiExercise, aiConvert, aiRefine, testAI, DEFAULT_MODE
 import { ic } from './icons.js';
 import * as TR from './terrain.js';
 
-export const APP_VERSION = '1.9';
+export const APP_VERSION = '2.0';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
@@ -296,44 +296,75 @@ V.seance = () => {
   <button class="link danger" data-a="delS" data-id="${s.id}">${ic('trash')}Supprimer la séance</button></div></div>`;
 };
 
-/* ---------- mode terrain : plein écran, chrono persistant, verrou anti-appui ---------- */
-const T = { sid: null, i: 0, left: null, end: 0, run: false, h: null, lock: null, warned: false, locked: false };
+/* ---------- mode terrain : calé sur l'horaire réel, plein écran, verrou anti-appui ----------
+   Chaque bloc a une heure de fin absolue (T.ends). Le jour de la séance, ces heures partent de
+   l'heure de début prévue : le chrono démarre tout seul et la séance finit à l'heure.
+   Une autre fois (test, séance hors créneau), le chrono part quand on appuie sur Démarrer. */
+const T = { sid: null, ends: null, planned: false, paused: false, pausedAt: 0, h: null, lock: null, locked: false, lastI: -2, warnedI: -1 };
 const fmt = s => String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
 async function wake(on) { try { if (on && 'wakeLock' in navigator) T.lock = await navigator.wakeLock.request('screen'); else if (!on && T.lock) { await T.lock.release(); T.lock = null; } } catch { } }
 const tSession = () => getSession(T.sid);
 const tBlocks = () => { const s = tSession(); return s ? blocks(s.req, s.plan, exAny).list : []; };
+const sessionStart = s => { const [y, m, d] = s.date.split('-').map(Number), [h, mi] = s.debut.split(':').map(Number); return new Date(y, m - 1, d, h, mi).getTime(); };
+const endsFrom = (start, list) => { let t = start; return list.map(b => (t += b.dur * 60000)); };
+function initT(sid) {
+  const s = getSession(sid), list = s ? blocks(s.req, s.plan, exAny).list : [], sv = TR.saved();
+  Object.assign(T, { sid, ends: null, planned: false, manual: false, paused: false, pausedAt: 0, lastI: -2, warnedI: -1 });
+  if (sv && sv.sid === sid && sv.ends && sv.ends.length === list.length) Object.assign(T, { ends: sv.ends, planned: !!sv.planned, paused: !!sv.paused, pausedAt: sv.pausedAt || 0 });
+  else if (sv && sv.sid === sid && sv.manual) T.manual = true;
+  else if (s && s.date === isoDate(new Date())) { const st0 = sessionStart(s), e = endsFrom(st0, list); if (Date.now() < e[e.length - 1]) { T.ends = e; T.planned = true; } }
+  T.lastI = curIndex().i;
+}
+/* Où en est-on ? i = -1 avant le début, i = nombre de blocs après la fin */
+function curIndex() {
+  const list = tBlocks(); if (!T.ends) return { i: 0, left: list[0] ? list[0].dur * 60 : 0, started: false };
+  const now = T.paused ? T.pausedAt : Date.now(), start = T.ends[0] - list[0].dur * 60000;
+  if (now < start) return { i: -1, left: Math.ceil((start - now) / 1000), started: false };
+  const i = T.ends.findIndex(e => now < e);
+  if (i < 0) return { i: list.length, left: 0, started: true };
+  return { i, left: Math.ceil((T.ends[i] - now) / 1000), started: true };
+}
 function leaveTerrain() { clearInterval(T.h); T.h = null; wake(false); TR.save(T); document.body.classList.remove('terrain-on', 'locked'); T.locked = false; }
 function tName(x, n) { return x.k === 'a' ? `Rotation ${x.num} / ${n}` : x.nom; }
 function pushLock() {
-  const s = tSession(), bl = tBlocks(), b = bl[T.i]; if (!s || !b) { TR.lockScreen(false); return; }
-  TR.lockScreen(true, { title: `${tName(b, s.plan.ats.length)} · ${fmt(T.left)}`, sub: b.k === 'tr' ? `Ensuite : ${tName(bl[T.i + 1] || b, s.plan.ats.length)}` : b.k === 'a' ? 'Ateliers en cours' : b.nom, dur: b.dur * 60, left: T.left, run: T.run });
+  const s = tSession(), bl = tBlocks(), c = curIndex(), b = bl[c.i];
+  if (!s || !T.ends || !b) { if (c.i < 0 && s) TR.lockScreen(true, { title: `Début à ${s.debut.replace(':', 'h')} · ${fmt(c.left)}`, sub: 'Séances Foot', dur: 0, left: c.left, run: true }); else TR.lockScreen(false); return; }
+  TR.lockScreen(true, { title: `${tName(b, s.plan.ats.length)} · ${fmt(c.left)}`, sub: b.k === 'tr' ? `Ensuite : ${tName(bl[c.i + 1] || b, s.plan.ats.length)}` : b.k === 'a' ? 'Ateliers en cours' : b.nom, dur: b.dur * 60, left: c.left, run: !T.paused });
 }
 function startTimer() { clearInterval(T.h); T.h = setInterval(tick, 500); }
+/* Phrase annoncée à voix haute à chaque changement */
+function sayFor(b, s, bl, i) {
+  if (!b) return 'Séance terminée. Bravo !';
+  const n = s.plan.ats.length;
+  if (b.k === 'tr') { const nx = bl[i + 1]; if (nx && nx.k === 'a') { const r = nx.num - 1, who = s.plan.ats.map((id, a) => ({ g: ((a - r) % n + n) % n + 1, ed: educOf(s, id), a })).sort((x, y) => x.g - y.g).map(o => `groupe ${o.g} avec ${o.ed || 'l\'atelier ' + (o.a + 1)}`).join(', '); return `${nx.num === 1 ? 'Installation des ateliers' : 'Rotation'} ! ${who}.`; } return nx && nx.k === 'm' ? 'Fin des ateliers. Installation du match.' : 'Changement.'; }
+  if (b.k === 'a') return `C'est parti pour la rotation ${b.num} sur ${n}.`;
+  if (b.k === 'm') return 'Place au match !';
+  return 'La séance commence. Échauffement.';
+}
 function tick() {
-  if (!T.run) return;
-  T.left = Math.max(0, Math.ceil((T.end - Date.now()) / 1000));
-  const c = $('#clock'); if (c) c.textContent = fmt(T.left);
-  const b = tBlocks()[T.i];
-  if (b && (b.k === 'a' || b.k === 'm') && T.left === 60 && !T.warned) { T.warned = true; TR.beep(1, 660); }
-  if (T.left % 5 === 0) { pushLock(); TR.save(T); }
-  if (T.left <= 0) nextBlock(true);
+  if (S.view !== 'terrain' || !T.ends) return;
+  const c = curIndex(), bl = tBlocks(), s = tSession();
+  const el = $('#clock'); if (el) el.textContent = fmt(c.left);
+  if (c.i !== T.lastI) { const was = T.lastI; T.lastI = c.i; if (was !== -2) { TR.alarm('rot', sayFor(bl[c.i], s, bl, c.i)); } T.warnedI = -1; TR.save(T); render(); flash(); return; }
+  const b = bl[c.i];
+  if (b && (b.k === 'a' || b.k === 'm') && c.left <= 60 && c.left > 50 && T.warnedI !== c.i) { T.warnedI = c.i; TR.alarm('warn', 'Plus qu\'une minute.'); }
+  if (c.left % 5 === 0) pushLock();
 }
-function setBlock(i, keepRun) {
-  const bl = tBlocks(); T.i = i; T.warned = false;
-  if (T.i >= bl.length) { T.run = false; clearInterval(T.h); wake(false); TR.clear(); TR.lockScreen(false); render(); announce('Séance terminée'); return; }
-  T.left = bl[T.i].dur * 60; if (keepRun) { T.run = true; T.end = Date.now() + T.left * 1000; }
-  TR.save(T); pushLock(); render();
-  const tb = $('#tb'); if (tb) { tb.classList.add('flash'); setTimeout(() => tb.classList.remove('flash'), 1600); }
-  const s = tSession(); announce(`${tName(bl[T.i], s.plan.ats.length)} : ${bl[T.i].dur} minutes`);
-}
-function nextBlock(auto) { TR.beep(); setBlock(T.i + 1, T.run || auto); }
+function flash() { const tb = $('#tb'); if (tb) { tb.classList.add('flash'); setTimeout(() => tb.classList.remove('flash'), 1600); } }
 function announce(m) { const l = $('#live'); if (l) l.textContent = m; }
+function shiftFrom(i, ms) { for (let k = Math.max(0, i); k < T.ends.length; k++) T.ends[k] += ms; }
 document.addEventListener('visibilitychange', () => {
   if (S.view !== 'terrain') return;
-  if (document.visibilityState === 'visible') { const j = TR.catchUp(T, tBlocks()); if (T.run) { wake(true); startTimer(); } if (j) { TR.beep(); render(); } else tick(); }
+  if (document.visibilityState === 'visible') { if (T.ends) { wake(true); startTimer(); tick(); } }
   else TR.save(T);
 });
-TR.mediaHandlers({ play: () => S.view === 'terrain' && !T.run && A.play(), pause: () => S.view === 'terrain' && T.run && A.play(), next: () => S.view === 'terrain' && nextBlock(false), prev: () => S.view === 'terrain' && A.prevBlock() });
+TR.mediaHandlers({ play: () => S.view === 'terrain' && A.play(), pause: () => S.view === 'terrain' && A.play(), next: () => S.view === 'terrain' && A.skip(), prev: () => S.view === 'terrain' && A.prevBlock() });
+/* Ouvre tout seul le mode terrain quand une séance du jour commence (ou est en cours) */
+function liveSessionNow() {
+  const now = Date.now(), today = isoDate(new Date());
+  return sessions().find(s => { if (s.date !== today) return false; const st0 = sessionStart(s), list = blocks(s.req, s.plan, exAny).list, e = endsFrom(st0, list); return now >= st0 - 15 * 60000 && now < e[e.length - 1]; });
+}
+setInterval(() => { if (S.view === 'terrain' || document.visibilityState !== 'visible' || document.querySelector('dialog[open]')) return; const s = liveSessionNow(); if (s && !S.autoOpened) { S.autoOpened = s.id; go('terrain', { id: s.id }); } }, 15000);
 
 function quiVaOu(s, r, title) {
   const n = s.plan.ats.length, g = TR.parseGroups(s.groupes);
@@ -343,25 +374,31 @@ function quiVaOu(s, r, title) {
 }
 
 V.terrain = () => {
-  if (T.sid !== S.p.id) { const sv = TR.saved(); if (sv && sv.sid === S.p.id) Object.assign(T, sv); else Object.assign(T, { sid: S.p.id, i: 0, left: null, end: 0, run: false }); }
+  if (T.sid !== S.p.id) initT(S.p.id);
   const s = tSession(); if (!s) return '<div class="card mute">Séance introuvable.</div>';
-  TR.catchUp(T, tBlocks());
-  const bl = tBlocks(), b = bl[T.i] || { nom: 'Séance terminée', dur: 0, k: 'end' }, n = s.plan.ats.length;
-  if (T.left == null) T.left = b.dur * 60;
-  const e = b.id ? exAny(b.id) : null, nextA = bl.slice(T.i + 1).find(x => x.k === 'a');
-  const kind = { tr: 'Changement de bloc', e: `Échauffement collectif · ${s.req.eff} enfants`, m: 'Match', a: `Ateliers en cours · ${n} groupes`, end: 'Bravo !' }[b.k];
-  const rotNow = b.k === 'a' ? quiVaOu(s, b.num - 1, 'Qui va où') : b.k === 'tr' && nextA ? quiVaOu(s, nextA.num - 1, `Rotation ${nextA.num} : qui va où`) : '';
-  return `<div class="two"><div class="col-a"><div class="terrain" id="tb"><div class="k">${kind}</div><h2>${esc(tName(b, n))}</h2><div class="clock" id="clock" role="timer" aria-label="Temps restant">${fmt(T.left)}</div>
-  ${b.k === 'end' ? `<button class="btn" data-a="endTerrain" style="margin-top:14px">Terminer la séance</button>` : `<div class="ctr"><button class="btn" data-a="play">${T.run ? 'Pause' : T.i || T.left < b.dur * 60 ? 'Reprendre' : 'Démarrer'}</button><button class="btn alt" data-a="skip">${ic('next')}Suivant</button></div>
-  <div class="ctr2"><button class="tbtn" data-a="prevBlock" ${T.i ? '' : 'disabled'}>${ic('prev')}Précédent</button><button class="tbtn" data-a="addMin">${ic('addmin')}+1 min</button><button class="tbtn" data-a="lockT">${ic('hand')}Verrouiller</button></div>`}</div>
+  const bl = tBlocks(), c = curIndex(), n = s.plan.ats.length;
+  const pre = c.i === -1, b = pre ? bl[0] : bl[c.i] || { nom: 'Séance terminée', dur: 0, k: 'end' };
+  const e = b && b.id ? exAny(b.id) : null, nextA = bl.slice(Math.max(0, c.i) + 1).find(x => x.k === 'a');
+  const finish = T.ends ? new Date(T.ends[T.ends.length - 1]) : null, finTxt = finish ? fromMin(finish.getHours() * 60 + finish.getMinutes()) : '';
+  const kind = pre ? `Début à ${s.debut.replace(':', 'h')}` : { tr: 'Changement de bloc', e: `Échauffement collectif · ${s.req.eff} enfants`, m: 'Match', a: `Ateliers en cours · ${n} groupes`, end: 'Bravo !' }[b.k];
+  const title = pre ? `Ensuite : ${esc(bl[0].nom)}` : esc(tName(b, n));
+  const rotNow = !pre && b.k === 'a' ? quiVaOu(s, b.num - 1, 'Qui va où') : (pre || b.k === 'tr' || b.k === 'e') && nextA ? quiVaOu(s, nextA.num - 1, `Rotation ${nextA.num} : qui va où`) : '';
+  const ctrls = b.k === 'end' ? `<button class="btn" data-a="endTerrain" style="margin-top:14px">Terminer la séance</button>`
+    : !T.ends ? `<div class="ctr one"><button class="btn" data-a="play">Démarrer maintenant</button></div>`
+      : `<div class="ctr ${T.planned ? 'one' : ''}">${T.planned ? '' : `<button class="btn" data-a="play">${T.paused ? 'Reprendre' : 'Pause'}</button>`}<button class="btn alt" data-a="skip" ${pre ? 'disabled' : ''}>${ic('next')}${pre ? 'Suivant' : 'Bloc suivant'}</button></div>
+  <div class="ctr2">${T.planned ? `<button class="tbtn" data-a="addMin" ${pre ? 'disabled' : ''}>${ic('addmin')}+1 min</button>` : `<button class="tbtn" data-a="prevBlock" ${c.i > 0 ? '' : 'disabled'}>${ic('prev')}Précédent</button><button class="tbtn" data-a="addMin">${ic('addmin')}+1 min</button>`}<button class="tbtn" data-a="lockT">${ic('hand')}Verrouiller</button></div>`;
+  return `${!TR.audioReady() ? `<button class="soundon" data-a="unlockSound">${ic('spark')}Touchez ici pour activer le sifflet et l'annonce vocale</button>` : ''}
+  <div class="two"><div class="col-a"><div class="terrain" id="tb"><div class="k">${kind}</div><h2>${title}</h2><div class="clock" id="clock" role="timer" aria-label="Temps restant">${fmt(c.left)}</div>
+  ${T.ends && b.k !== 'end' ? `<div class="sched">${T.planned ? `Calé sur l'horaire · fin à ${finTxt}` : `Fin prévue à ${finTxt}`}</div>` : ''}
+  ${ctrls}</div>
   ${rotNow}
   </div><div class="col-b">
-  ${b.k === 'a' ? s.plan.ats.map((id, a) => { const x = exAny(id); return x ? `<details class="card xd"><summary>Atelier ${a + 1}${educOf(s, id) ? ` · ${esc(educOf(s, id))}` : ''} · ${esc(x.nom)}${noteOf(s, id) ? ` ${ic('note', 'avec note')}` : ''}</summary><p class="pre">${esc(x.cons)}</p>${noteOf(s, id) ? `<p class="note">${ic('note')}<span>${esc(noteOf(s, id))}</span></p>` : ''}</details>` : ''; }).join('')
-      : e ? `<div class="card"><h3 class="ct">Consignes</h3><p class="pre">${esc(e.cons)}</p>${noteOf(s, e.id) ? `<p class="note">${ic('note')}<span>${esc(noteOf(s, e.id))}</span></p>` : ''}</div>` : ''}
+  ${!pre && b.k === 'a' ? s.plan.ats.map((id, a) => { const x = exAny(id); return x ? `<details class="card xd"><summary>Atelier ${a + 1}${educOf(s, id) ? ` · ${esc(educOf(s, id))}` : ''} · ${esc(x.nom)}${noteOf(s, id) ? ` ${ic('note', 'avec note')}` : ''}</summary><p class="pre">${esc(x.cons)}</p>${noteOf(s, id) ? `<p class="note">${ic('note')}<span>${esc(noteOf(s, id))}</span></p>` : ''}</details>` : ''; }).join('')
+      : e ? `<div class="card"><h3 class="ct">Consignes${pre ? ' de l\'échauffement' : ''}</h3><p class="pre">${esc(e.cons)}</p>${noteOf(s, e.id) ? `<p class="note">${ic('note')}<span>${esc(noteOf(s, e.id))}</span></p>` : ''}</div>` : ''}
   ${s.groupes && !Object.keys(TR.parseGroups(s.groupes)).length ? `<details class="card xd"><summary>Groupes</summary><p class="pre">${esc(s.groupes)}</p></details>` : ''}
   ${s.notes ? `<div class="card"><h3 class="ct">Notes de séance</h3><p class="pre">${esc(s.notes)}</p></div>` : ''}
-  <h2 class="h2">Ensuite</h2><ul class="next">${bl.slice(T.i + 1).filter(x => x.k !== 'tr').map(x => `<li><b>${fromMin(toMin(s.debut) + x.start)}</b><span>${esc(tName(x, n))} · ${x.dur} min</span></li>`).join('') || '<li>Fin de séance</li>'}</ul>
-  <button class="link danger" data-a="restartT">Recommencer la séance depuis le début</button></div></div>
+  <h2 class="h2">Ensuite</h2><ul class="next">${bl.map((x, k) => ({ x, k })).filter(({ x, k }) => k > c.i && x.k !== 'tr').map(({ x, k }) => { const st0 = T.ends ? new Date(T.ends[k] - x.dur * 60000) : null; return `<li><b>${st0 ? fromMin(st0.getHours() * 60 + st0.getMinutes()) : fromMin(toMin(s.debut) + x.start)}</b><span>${esc(tName(x, n))} · ${x.dur} min</span></li>`; }).join('') || '<li>Fin de séance</li>'}</ul>
+  ${T.ends ? `<button class="link danger" data-a="restartT">${T.planned ? 'Ne plus suivre l\'horaire (démarrage manuel)' : 'Recommencer la séance depuis le début'}</button>` : ''}</div></div>
   <div class="lockveil" aria-hidden="${!T.locked}"><button class="unlock" data-unlock aria-label="Appuie longuement pour déverrouiller">${ic('hand')}<span>Écran verrouillé<br><small>Appuie 1 seconde pour déverrouiller</small></span></button></div>`;
 };
 
@@ -386,6 +423,7 @@ V.reglages = () => {
 
   <div class="card stack"><h3 class="ct">Valeurs par défaut</h3>
   <div class="grid2">${stepper('Enfants', 'settings.defaults.eff')}${stepper('Éducateurs', 'settings.defaults.educ')}${stepper('Ateliers', 'settings.defaults.at')}${stepper('Échauffement', 'settings.defaults.wd', 'min')}${stepper('Transition', 'settings.defaults.trans', 'min')}${stepper('Match mini', 'settings.defaults.matchMin', 'min')}</div>
+  <div class="tog"><span><b>Annonce vocale</b><br><span class="mute">« Rotation ! Groupe 1 avec Julien… » à chaque changement</span></span>${sw(s.voice !== false, 'voicePref', 'Annonce vocale')}</div>
   <div class="tog"><span><b>Chrono sur l'écran de verrouillage</b><br><span class="mute">Le temps restant reste visible téléphone verrouillé</span></span>${sw(s.lockScreen !== false, 'lockPref', 'Chrono sur l\'écran de verrouillage')}</div></div>
 
   <div class="card stack"><h3 class="ct">Assistant IA (facultatif)</h3><div class="mute">Il propose des séances et crée des exercices. Sans lui, l'appli propose les séances à partir de ta bibliothèque.</div>
@@ -496,7 +534,7 @@ function render() {
   document.querySelectorAll('.nav button').forEach(b => b.setAttribute('aria-current', b.dataset.tab === S.tab ? 'page' : 'false'));
   const nv = toValidate().length, bd = $('#navbadge'); bd.hidden = !nv; bd.textContent = nv;
   if (v === 'exedit' && S.exDraft) mountEditor($('#editor'), S.exDraft, saveDrafts);
-  if (terr && T.run) { wake(true); if (!T.h) startTimer(); pushLock(); }
+  if (terr && T.ends) { wake(true); if (!T.h) startTimer(); pushLock(); }
 }
 function keep() { const y = scrollY; render(); scrollTo(0, y); saveDrafts(); }
 st.onChange(() => { if (['reglages', 'exercices', 'seances'].includes(S.view)) keep(); });
@@ -592,17 +630,42 @@ const A = {
   delS: t => confirmBox('Supprimer cette séance ?', () => { remove('sessions', t.dataset.id); toast('Séance supprimée'); history.back(); }),
   printS: t => printSession(getSession(t.dataset.id)),
   terrainS: t => { TR.unlockAudio(); go('terrain', { id: t.dataset.id }); },
+  unlockSound: () => { TR.unlockAudio(); setTimeout(() => { keep(); TR.alarm('warn', 'Le son est activé.'); }, 300); },
   play: () => {
     TR.unlockAudio();
-    T.run = !T.run; clearInterval(T.h); T.h = null;
-    if (T.run) { T.end = Date.now() + T.left * 1000; startTimer(); wake(true); } else wake(false);
+    if (!T.ends) { T.ends = endsFrom(Date.now(), tBlocks()); T.planned = false; T.lastI = 0; startTimer(); wake(true); TR.alarm('rot', 'La séance commence. Échauffement.'); }
+    else if (T.planned) return;
+    else if (T.paused) { shiftFrom(0, Date.now() - T.pausedAt); T.paused = false; wake(true); }
+    else { T.paused = true; T.pausedAt = Date.now(); }
     TR.save(T); pushLock(); keep();
   },
-  skip: () => nextBlock(false),
-  prevBlock: () => { if (T.i > 0) setBlock(T.i - 1, T.run); },
-  addMin: () => { T.left += 60; T.warned = false; if (T.run) T.end += 60000; const c = $('#clock'); if (c) c.textContent = fmt(T.left); TR.save(T); pushLock(); toast('+1 minute'); },
+  skip: () => {
+    const c = curIndex(); if (!T.ends || c.i < 0 || c.i >= T.ends.length) return;
+    const now = Date.now();
+    if (T.planned) {
+      // l'horaire de fin ne bouge pas : les transitions gardent leur durée, le temps gagné va au bloc suivant
+      const bl = tBlocks(); T.ends[c.i] = now;
+      for (let j = c.i + 1; j < bl.length && bl[j].k === 'tr'; j++) T.ends[j] = Math.min(T.ends[j], T.ends[j - 1] + bl[j].dur * 60000);
+    } else shiftFrom(c.i, now - T.ends[c.i]);
+    TR.save(T); tick();
+  },
+  prevBlock: () => {
+    const c = curIndex(), bl = tBlocks(); if (!T.ends || T.planned || c.i <= 0) return;
+    const i = c.i - 1, now = T.paused ? T.pausedAt : Date.now(); T.ends[i] = now + bl[i].dur * 60000;
+    for (let k = i + 1; k < bl.length; k++) T.ends[k] = T.ends[k - 1] + bl[k].dur * 60000;
+    T.lastI = i; TR.save(T); keep(); pushLock();
+  },
+  addMin: () => {
+    const c = curIndex(); if (!T.ends || c.i < 0 || c.i >= T.ends.length) return;
+    if (T.planned) {
+      const nextEnd = T.ends[c.i + 1]; if (nextEnd && T.ends[c.i] + 60000 > nextEnd - 30000) { toast('Impossible : le bloc suivant serait trop court'); return; }
+      if (!nextEnd) { toast('Dernier bloc : la séance doit finir à l\'heure'); return; }
+      T.ends[c.i] += 60000; toast('+1 minute (prise sur le bloc suivant)');
+    } else { shiftFrom(c.i, 60000); toast('+1 minute'); }
+    T.warnedI = -1; TR.save(T); tick(); pushLock();
+  },
   lockT: () => { T.locked = true; document.body.classList.add('locked'); keep(); },
-  restartT: () => confirmBox('Recommencer la séance depuis le début ?', () => { T.run = false; clearInterval(T.h); T.h = null; TR.clear(); setBlock(0, false); }, { yes: 'Recommencer' }),
+  restartT: () => confirmBox(T.planned ? 'Ne plus suivre l\'horaire ?' : 'Recommencer la séance depuis le début ?', () => { T.ends = null; T.planned = false; T.paused = false; T.manual = true; T.lastI = 0; TR.save(T); TR.lockScreen(false); keep(); }, { yes: T.planned ? 'Passer en manuel' : 'Recommencer', danger: false, detail: T.planned ? 'Le chrono repartira de l\'échauffement quand tu appuieras sur Démarrer.' : '' }),
   endTerrain: () => { TR.clear(); TR.lockScreen(false); go('seance', { id: T.sid }, true); T.sid = null; },
 
   addEduc: () => { const el = $('#neweduc'), v = el.value.trim(); if (!v) { el.focus(); return; } const l = educList(); if (!l.includes(v)) st.setSettings({ educs: [...l, v] }); keep(); const n = $('#neweduc'); if (n) n.focus(); },
@@ -610,6 +673,7 @@ const A = {
   addSlot: () => { db.settings.slots.push({ jour: 3, debut: '18:00', fin: '19:30', freq: 1, match: true }); st.setSettings({}); keep(); },
   delSlot: t => { const i = +t.dataset.i, o = db.settings.slots[i]; db.settings.slots.splice(i, 1); st.setSettings({}); keep(); toast('Créneau supprimé', { undo: () => { db.settings.slots.splice(i, 0, o); st.setSettings({}); keep(); } }); },
   slotMatch: t => { const o = db.settings.slots[+t.dataset.i]; o.match = !o.match; st.setSettings({}); keep(); },
+  voicePref: () => { st.setSettings({ voice: db.settings.voice === false }); keep(); },
   lockPref: () => { st.setSettings({ lockScreen: db.settings.lockScreen === false }); keep(); },
   addPause: () => { const d = isoDate(new Date()); db.settings.pauses.push({ nom: 'Vacances', debut: d, fin: d }); st.setSettings({}); keep(); },
   delPause: t => { const i = +t.dataset.i, p = db.settings.pauses[i]; db.settings.pauses.splice(i, 1); st.setSettings({}); keep(); toast('Période supprimée', { undo: () => { db.settings.pauses.splice(i, 0, p); st.setSettings({}); keep(); } }); },
@@ -658,18 +722,19 @@ function readImage(file) {
 }
 
 /* ---------- événements ---------- */
+document.addEventListener('pointerdown', () => { if (!TR.audioReady()) TR.unlockAudio(); }, { capture: true });
 document.addEventListener('click', e => {
   if (T.locked) return;
   const t = e.target.closest('button'); if (!t) return;
   if (t.dataset.tab) return go(t.dataset.tab);
   if (t.id === 'back') return history.length > 1 ? history.back() : go(S.tab);
   if (t.id === 'fab') return A.fab();
-  if (t.id === 'quit') return confirmBox('Quitter le mode terrain ?', () => go('seance', { id: T.sid }), { yes: 'Quitter', danger: false, detail: T.run ? 'Le chrono continue : tu pourras reprendre depuis la séance.' : 'Tu pourras reprendre là où tu en es.' });
+  if (t.id === 'quit') return confirmBox('Quitter le mode terrain ?', () => go('seance', { id: T.sid }), { yes: 'Quitter', danger: false, detail: T.ends ? 'Le chrono continue : tu pourras reprendre depuis la séance.' : 'Tu pourras reprendre là où tu en es.' });
   const a = t.dataset.a; if (a && A[a]) A[a](t);
 });
 /* Verrou anti-appui : appui long (1 s) pour déverrouiller */
 let holdT = null;
-document.addEventListener('pointerdown', e => { if (!T.locked || !e.target.closest('[data-unlock]')) return; const u = e.target.closest('[data-unlock]'); u.classList.add('holding'); holdT = setTimeout(() => { T.locked = false; document.body.classList.remove('locked'); render(); TR.beep(1, 520); }, 1000); });
+document.addEventListener('pointerdown', e => { if (!T.locked || !e.target.closest('[data-unlock]')) return; const u = e.target.closest('[data-unlock]'); u.classList.add('holding'); holdT = setTimeout(() => { T.locked = false; document.body.classList.remove('locked'); render(); try { navigator.vibrate && navigator.vibrate(60); } catch { } }, 1000); });
 ['pointerup', 'pointercancel', 'pointerleave'].forEach(ev => document.addEventListener(ev, () => { clearTimeout(holdT); document.querySelectorAll('.holding').forEach(x => x.classList.remove('holding')); }, true));
 document.addEventListener('keydown', e => {
   const tag = (e.target.tagName || '').toLowerCase(), typing = ['input', 'textarea', 'select'].includes(tag);
@@ -677,6 +742,7 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && !e.shiftKey && e.target.id === 'aimsg') { e.preventDefault(); A.iaSend(); }
   if (e.key === 'Enter' && e.target.id === 'neweduc') { e.preventDefault(); A.addEduc(); }
   if (S.view === 'terrain' && !typing && !T.locked && !document.querySelector('dialog[open]')) { if (e.key === ' ') { e.preventDefault(); A.play(); } if (e.key === 'ArrowRight') A.skip(); if (e.key === 'ArrowLeft') A.prevBlock(); }
+  TR.unlockAudio();
 });
 document.addEventListener('input', e => {
   const t = e.target;
@@ -706,7 +772,7 @@ document.addEventListener('change', e => {
 
 /* ---------- démarrage ---------- */
 $('#ver').textContent = 'v' + APP_VERSION;
-{ const sv = TR.saved(); if (sv && sv.at && Date.now() - sv.at > 6 * 3600e3) TR.clear(); if (sv && Date.now() - (sv.at || 0) <= 6 * 3600e3 && getSession(sv.sid)) { history.replaceState({ view: 'exercices', p: {} }, ''); render(); go('terrain', { id: sv.sid }); toast('Séance en cours reprise'); } else { history.replaceState({ view: 'exercices', p: {} }, ''); render(); } }
+{ history.replaceState({ view: 'exercices', p: {} }, ''); render(); const sv = TR.saved(); if (sv && sv.at && Date.now() - sv.at > 6 * 3600e3) TR.clear(); const live = liveSessionNow(); const sid = live ? live.id : (sv && Date.now() - (sv.at || 0) <= 6 * 3600e3 && sv.ends && getSession(sv.sid) ? sv.sid : null); if (sid) { S.autoOpened = sid; go('terrain', { id: sid }); toast(live ? 'Séance du jour ouverte en mode terrain' : 'Séance en cours reprise'); } }
 st.initSupabase();
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
   reg.update();
