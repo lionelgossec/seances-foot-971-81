@@ -7,7 +7,7 @@ import { hasAI, aiSession, aiExercise, aiConvert, aiRefine, testAI, DEFAULT_MODE
 import { ic } from './icons.js';
 import * as TR from './terrain.js';
 
-export const APP_VERSION = '2.1';
+export const APP_VERSION = '2.2';
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const JOURS = ['Dimanche', 'Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi'];
